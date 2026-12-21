@@ -50,22 +50,29 @@ pstyle dataset-stats           # per-photographer table + example grid (Methods 
 pstyle embed --backbone siglip_b16
 pstyle embed --backbone dinov2_b14
 pstyle embed --backbone clip_b16 --gray      # robustness: no colour information
+pstyle embed --backbone clip_b16 --center 0.7  # control: central 70% only (edge marks)
+pstyle topics                  # control: CLIP scores for 51 fixed subjects + subject profiles
 
 # 3. Trained models (pools: archive, modern)
 pstyle probe  --pool archive --backbone clip_b16      # tier 1, minutes
 pstyle probe  --pool archive --backbone siglip_b16
 pstyle probe  --pool archive --backbone dinov2_b14
 pstyle probe  --pool archive --backbone clip_b16 --gray
+pstyle probe  --pool archive --backbone clip_b16 --center 0.7   # edge-shortcut control
+pstyle probe  --pool archive --backbone clip_b16 --topics       # subject-only control (H1c)
+pstyle probe  --pool archive --backbone clip_b16 --random-split # leakage control
 pstyle metric --pool archive --backbone clip_b16      # tier 2, style space + open-set
 pstyle finetune --pool archive                        # tier 3, GPU, ~1 h per pool
 
 # 4. LLM baselines (Claude). Hard limit: llm.budget_usd in config.yaml (50 USD).
+#    Credentials first:  ant auth login   # or set ANTHROPIC_API_KEY
 pstyle llm --pool archive --pilot --estimate     # price only, no API calls
 pstyle llm --pool archive --pilot                # 50 test images: measures real cost
 pstyle llm-cost                                  # spend so far vs. budget
 pstyle llm --pool archive --estimate             # price the full run with measured costs
-pstyle llm --pool archive [--batch]              # fewshot_k1/3/5 + describe; --batch = 50% price, slower
-pstyle llm --pool archive --conditions closed_zero open_zero   # names: archive only
+pstyle llm --pool archive                        # fewshot_k1/3/5 + describe: live is cheaper here
+                                                 # (cached reference gallery; batches rarely hit the cache)
+pstyle llm --pool archive --conditions closed_zero open_zero --batch   # zero-shot: batch = 50% price
 pstyle memorization --pool archive
 
 # 5. Results
@@ -74,6 +81,10 @@ pstyle compare --pool archive  # McNemar + bootstrap for all pairs, Holm-correct
 ```
 
 Repeat steps 3–5 with `--pool modern`.
+
+Shortcuts: `bash scripts/run_trained_pipeline.sh` runs steps 1–3 and 5 without the LLM.
+`scripts/facts_tables.py` prints the results tables (`thesis_support/results_facts.md`),
+`scripts/results_figure.py` draws `results/reports/main_results.png`.
 
 **LLM budget rules.** Every run is priced first (a dry pass finds the calls not in the cache);
 a run that would exceed the budget does not start, and every paid call checks the budget again.
