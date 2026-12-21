@@ -33,6 +33,7 @@ loc:
   image_variant: medium         # 640 px, 40-180 KB; "large" (1024 px) trickles at ~4 KB/s for files LoC has not cached
   request_delay_s: 1.0          # between metadata pages
   download_delay_s: 1.0         # LoC allows 150 image requests/min and blocks for 1 h above that
+  download_workers: 6           # parallel connections; some LoC files take ~60 s to arrive
 
 unsplash:
   dataset_dir: data/raw/unsplash-lite   # unzip the Unsplash Lite download here

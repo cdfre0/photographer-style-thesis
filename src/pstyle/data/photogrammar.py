@@ -59,9 +59,11 @@ from __future__ import annotations
 
 import random
 import re
+import threading
 import time
 import unicodedata
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from difflib import get_close_matches
 from pathlib import Path
 
@@ -315,15 +317,24 @@ def manifest_row(cfg: dict, it: dict, dest: Path) -> dict:
 
 
 class _Throttle:
+    """At most one request start per `interval` seconds, shared by all download threads."""
+
     def __init__(self, interval: float):
         self.interval, self.last = interval, None
+        self._lock = threading.Lock()
 
     def wait(self) -> None:
-        if self.last is not None:
-            left = self.interval - (time.monotonic() - self.last)
-            if left > 0:
-                time.sleep(left)
-        self.last = time.monotonic()
+        with self._lock:          # held while sleeping: request starts are serialised
+            if self.last is not None:
+                left = self.interval - (time.monotonic() - self.last)
+                if left > 0:
+                    time.sleep(left)
+            self.last = time.monotonic()
+
+    def pause(self, seconds: float) -> None:
+        """Delay the next request start by `seconds` (after repeated failures)."""
+        with self._lock:
+            self.last = time.monotonic() + seconds
 
 
 def download(cfg: dict) -> None:
@@ -353,32 +364,56 @@ def download(cfg: dict) -> None:
 
     throttle = _Throttle(max(float(lc.get("download_delay_s", 1.0)), MIN_DOWNLOAD_DELAY))
     every = int(lc.get("manifest_every", 100))
-    new = fails = 0
-    print(f"{len(present)} of {len(queue)} images already on disk.")
+    workers = max(1, int(lc.get("download_workers", 6)))
+    todo = [it for it in queue if it["_iid"] not in present]
+    print(f"{len(present)} of {len(queue)} images already on disk; {len(todo)} to download "
+          f"with {workers} parallel connection(s).")
+    # Parallel connections because LoC serves a few files very slowly (~60 s each); the
+    # throttle still caps request starts, so the rate limit is respected.
+    lock, stop = threading.Lock(), threading.Event()
+    state = {"new": 0, "fails": 0, "pauses": 0}
+    local = threading.local()
+
+    def fetch(it) -> None:
+        if stop.is_set():
+            return
+        if not hasattr(local, "s"):
+            local.s = session()
+        throttle.wait()
+        if stop.is_set():
+            return
+        ok = download_file(local.s, IMAGE_BASE + it["_img"], dests[it["_iid"]])
+        with lock:
+            if ok:
+                state["fails"] = 0
+                present.add(it["_iid"])
+                state["new"] += 1
+                if state["new"] % every == 0:
+                    write()
+                return
+            state["fails"] += 1
+            if state["fails"] % FAILS_BEFORE_PAUSE == 0:
+                state["pauses"] += 1
+                if state["pauses"] > MAX_PAUSES:
+                    tqdm.write("Too many failed downloads in a row: LoC may be blocking "
+                               "(it blocks for an hour). Stopping; rerun later to resume.")
+                    stop.set()
+                    return
+                minutes = 2 ** (state["pauses"] - 1)
+                tqdm.write(f"{state['fails']} downloads failed in a row; pausing {minutes} min "
+                           "(rate limit?)")
+                throttle.pause(60 * minutes)
+
+    ex = ThreadPoolExecutor(max_workers=workers)
     try:
-        for it in tqdm(queue, desc="download", unit="img"):
-            if it["_iid"] in present:
-                continue
-            throttle.wait()
-            if not download_file(s, IMAGE_BASE + it["_img"], dests[it["_iid"]]):
-                fails += 1
-                if fails % FAILS_BEFORE_PAUSE == 0:
-                    pauses = fails // FAILS_BEFORE_PAUSE
-                    if pauses > MAX_PAUSES:
-                        tqdm.write("Too many failed downloads in a row: LoC may be blocking "
-                                   "(it blocks for an hour). Stopping; rerun later to resume.")
-                        break
-                    tqdm.write(f"{fails} downloads failed in a row; pausing "
-                               f"{2 ** (pauses - 1)} min (rate limit?)")
-                    time.sleep(60 * 2 ** (pauses - 1))
-                continue
-            fails = 0
-            present.add(it["_iid"])
-            new += 1
-            if new % every == 0:
-                write()
+        futures = [ex.submit(fetch, it) for it in todo]
+        for fut in tqdm(as_completed(futures), total=len(futures), desc="download", unit="img"):
+            fut.result()
     finally:
-        write()
+        stop.set()
+        ex.shutdown(wait=True, cancel_futures=True)
+        with lock:
+            write()
     got = Counter(it["_name"] for it in queue if it["_iid"] in present)
     for name in pool:
         print(f"  {name}: {got[name]}")
