@@ -25,10 +25,11 @@ class PoolData:
         return np.array([idx[l] for l in table.label])
 
 
-def load_pool(cfg: dict, pool: str, backbone: str, grayscale: bool = False) -> PoolData:
+def load_pool(cfg: dict, pool: str, backbone: str, grayscale: bool = False,
+              center: float = 0.0) -> PoolData:
     t = pool_table(cfg, pool)
     t = t[t.split.isin(["train", "val", "test", "unseen"])]
-    emb = load_embeddings(cfg, backbone, grayscale)
+    emb = load_embeddings(cfg, backbone, grayscale, center)
     t = t[t.image_id.isin(emb.keys())].reset_index(drop=True)
     X = np.stack([emb[i] for i in t.image_id])
     classes = sorted(t.label[t.split == "train"].unique())

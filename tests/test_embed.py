@@ -108,3 +108,22 @@ def test_embed_refuses_to_mix_dimensions(cfg, monkeypatch):
         embed.run(cfg, "fake")
     embed.run(cfg, "fake", force=True)
     assert read(cfg)[1].shape == (3, 8)
+
+
+def test_center_crop_variant(cfg, monkeypatch):
+    """--center embeds only the middle of each image into its own file."""
+    monkeypatch.setattr(embed, "load_backbone", FakeBackbone())
+    path(cfg, "manifest").parent.mkdir(parents=True, exist_ok=True)
+    add_images(cfg, ["a"])
+    # A red picture with a 2-px blue frame: the centre crop must not see the frame.
+    p = proc_path(cfg, "own_a")
+    a = np.zeros((20, 20, 3), np.uint8)
+    a[:, :] = (0, 0, 255)
+    a[2:18, 2:18] = (255, 0, 0)
+    Image.fromarray(a).save(p, quality=100)
+    embed.run(cfg, "fake", center=0.7)
+    f = embed.emb_file(cfg, "fake", center=0.7)
+    assert f.name == "fake_c70.npz" and not embed.emb_file(cfg, "fake").exists()
+    X = np.load(f)["X"][0]
+    assert X[0] > 5 * X[2]                      # red dominates: the blue frame was cropped
+    assert embed.center_crop(Image.new("RGB", (100, 50)), 0.7).size == (70, 36)

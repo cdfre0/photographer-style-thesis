@@ -1,7 +1,7 @@
 """Frozen image embeddings from CLIP, SigLIP (open_clip) or DINOv2 (Hugging Face).
 
 Embeddings are computed once per backbone and cached as
-    data/embeddings/<backbone>[_gray].npz   (ids, X: L2-normalised float32, row i = ids[i])
+    data/embeddings/<backbone>[_gray][_c<NN>].npz   (_cNN: central NN% crop, edge-shortcut control)   (ids, X: L2-normalised float32, row i = ids[i])
 Every trained model and the deduplication step read these files.
 
 A rerun is incremental: only manifest images with a preprocessed file but no row yet are
@@ -50,8 +50,8 @@ def load_backbone(spec: dict, dev: str):
 
 
 class ImageFiles(Dataset):
-    def __init__(self, files: list[Path], preprocess, grayscale: bool):
-        self.files, self.preprocess, self.gray = files, preprocess, grayscale
+    def __init__(self, files: list[Path], preprocess, grayscale: bool, center: float = 0.0):
+        self.files, self.preprocess, self.gray, self.center = files, preprocess, grayscale, center
 
     def __len__(self):
         return len(self.files)
@@ -60,15 +60,30 @@ class ImageFiles(Dataset):
         img = Image.open(self.files[i]).convert("RGB")
         if self.gray:
             img = img.convert("L").convert("RGB")
+        if self.center:
+            img = center_crop(img, self.center)
         return self.preprocess(img)
 
 
-def emb_file(cfg: dict, backbone: str, grayscale: bool = False) -> Path:
-    return path(cfg, "embeddings") / f"{backbone}{'_gray' if grayscale else ''}.npz"
+def center_crop(img: Image.Image, frac: float) -> Image.Image:
+    """Keep the central `frac` of width and height: removes everything near the edges, where
+    archive marks (numbers, film edges) could survive border trimming."""
+    w, h = img.size
+    dx, dy = int(w * (1 - frac) / 2), int(h * (1 - frac) / 2)
+    return img.crop((dx, dy, w - dx, h - dy))
 
 
-def load_embeddings(cfg: dict, backbone: str, grayscale: bool = False) -> dict[str, np.ndarray]:
-    f = emb_file(cfg, backbone, grayscale)
+def variant_suffix(grayscale: bool = False, center: float = 0.0) -> str:
+    return f"{'_gray' if grayscale else ''}{f'_c{round(center * 100)}' if center else ''}"
+
+
+def emb_file(cfg: dict, backbone: str, grayscale: bool = False, center: float = 0.0) -> Path:
+    return path(cfg, "embeddings") / f"{backbone}{variant_suffix(grayscale, center)}.npz"
+
+
+def load_embeddings(cfg: dict, backbone: str, grayscale: bool = False,
+                    center: float = 0.0) -> dict[str, np.ndarray]:
+    f = emb_file(cfg, backbone, grayscale, center)
     if not f.exists():
         raise FileNotFoundError(f"{f} missing. Run `pstyle embed --backbone {backbone}` first.")
     d = np.load(f, allow_pickle=False)
@@ -86,9 +101,11 @@ def _save(out: Path, ids: list[str], X: np.ndarray) -> None:
 
 @torch.no_grad()
 def run(cfg: dict, backbone: str, grayscale: bool = False, batch_size: int = 64,
-        force: bool = False) -> Path:
+        force: bool = False, center: float = 0.0) -> Path:
     """Embed the manifest images that have no embedding yet (all of them with force)."""
-    out = emb_file(cfg, backbone, grayscale)
+    if not 0 <= center < 1:
+        raise ValueError("--center is the kept fraction, e.g. 0.7")
+    out = emb_file(cfg, backbone, grayscale, center)
     m = read_manifest(cfg)
     ids = [i for i in m.image_id if proc_path(cfg, i).exists()]
     if len(ids) < len(m):
@@ -108,10 +125,10 @@ def run(cfg: dict, backbone: str, grayscale: bool = False, batch_size: int = 64,
         print(f"{out}: {len(old_ids)} embeddings kept, {len(todo)} new images to embed.")
     dev = device()
     encode, preprocess = load_backbone(cfg["backbones"][backbone], dev)
-    loader = DataLoader(ImageFiles([proc_path(cfg, i) for i in todo], preprocess, grayscale),
+    loader = DataLoader(ImageFiles([proc_path(cfg, i) for i in todo], preprocess, grayscale, center),
                         batch_size=batch_size, num_workers=0)
     feats = []
-    for x in tqdm(loader, desc=f"embed {backbone}{' gray' if grayscale else ''}", unit="batch"):
+    for x in tqdm(loader, desc=f"embed {backbone}{variant_suffix(grayscale, center)}", unit="batch"):
         with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=dev == "cuda"):
             f = encode(x.to(dev))
         f = torch.nn.functional.normalize(f.float(), dim=-1)

@@ -6,11 +6,12 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, log_loss
 
 from pstyle.eval import predictions
+from pstyle.features.embed import variant_suffix
 from pstyle.models.common import load_pool
 
 
-def run(cfg: dict, pool: str, backbone: str, grayscale: bool = False) -> None:
-    d = load_pool(cfg, pool, backbone, grayscale)
+def run(cfg: dict, pool: str, backbone: str, grayscale: bool = False, center: float = 0.0) -> None:
+    d = load_pool(cfg, pool, backbone, grayscale, center)
     tr, Xtr = d.part("train")
     va, Xva = d.part("val")
     ytr, yva = d.y(tr), d.y(va)
@@ -36,5 +37,5 @@ def run(cfg: dict, pool: str, backbone: str, grayscale: bool = False) -> None:
     te, Xte = d.part("test", "unseen")
     S = np.zeros((len(te), len(d.classes)))
     S[:, clf.classes_] = clf.predict_proba(Xte)
-    method = f"probe_{backbone}{'_gray' if grayscale else ''}"
+    method = f"probe_{backbone}{variant_suffix(grayscale, center)}"
     predictions.save(cfg, method, pool, predictions.from_scores(te, d.classes, S))

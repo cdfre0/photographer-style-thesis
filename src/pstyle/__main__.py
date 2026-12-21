@@ -22,6 +22,8 @@ def main(argv=None) -> None:
     p = sub.add_parser("embed", help="compute frozen embeddings for one backbone")
     p.add_argument("--backbone", required=True)
     p.add_argument("--gray", action="store_true", help="grayscale images first (robustness run)")
+    p.add_argument("--center", type=float, default=0.0,
+                   help="keep only the central fraction, e.g. 0.7 (edge-shortcut control)")
     p.add_argument("--batch-size", type=int, default=64)
     p.add_argument("--force", action="store_true")
 
@@ -33,6 +35,9 @@ def main(argv=None) -> None:
         p.add_argument("--pool", required=True)
         p.add_argument("--backbone", required=True)
         p.add_argument("--gray", action="store_true")
+        if name == "probe":
+            p.add_argument("--center", type=float, default=0.0,
+                           help="embeddings of the central crop (see embed --center)")
 
     p = sub.add_parser("finetune", help="tier 3: fine-tune CLIP ViT-B/16 (GPU)")
     p.add_argument("--pool", required=True)
@@ -83,13 +88,13 @@ def main(argv=None) -> None:
         preprocess.run(cfg, args.force)
     elif args.cmd == "embed":
         from pstyle.features import embed
-        embed.run(cfg, args.backbone, args.gray, args.batch_size, args.force)
+        embed.run(cfg, args.backbone, args.gray, args.batch_size, args.force, args.center)
     elif args.cmd == "split":
         from pstyle.data import splits
         splits.run(cfg)
     elif args.cmd == "probe":
         from pstyle.models import probe
-        probe.run(cfg, args.pool, args.backbone, args.gray)
+        probe.run(cfg, args.pool, args.backbone, args.gray, args.center)
     elif args.cmd == "metric":
         from pstyle.models import metric
         metric.run(cfg, args.pool, args.backbone, args.gray)
