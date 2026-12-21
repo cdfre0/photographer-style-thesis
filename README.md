@@ -8,58 +8,64 @@ Photographers Using Large Language Models*. It answers four questions:
 | 1 | Can a trained model identify the photographer of an unseen photo? | `probe`, `metric`, `finetune` |
 | 2 | How does it compare with vision-LLMs (zero-shot, few-shot)? | `llm`, `compare`, `report` |
 | 3 | Do LLM style descriptions match expert descriptions? | `llm --conditions describe` → `results/reports/descriptions__*.json` |
-| 4 | Does it work on your own photos, which no LLM has seen? | pool `modern` (Unsplash + own), `report` → `by_source.csv`, `memorization` |
+| 4 | Does it hold for less famous photographers (and own photos, which no LLM has seen)? | pool `modern` (Commons + Unsplash + own), `report` → `by_source.csv`, `memorization` |
 
 ## Setup
 
+Already done on this laptop (2026-12-21): `.venv` with PyTorch 2.14 + CUDA 13.0 (RTX 2070 Super).
+To recreate it:
+
 ```powershell
 cd C:\Users\Jan\photographer-style-thesis
-python -m venv .venv
-.venv\Scripts\activate
-
-# 1. PyTorch WITH CUDA (your current install is CPU-only). Pick the command for your
-#    CUDA version at https://pytorch.org/get-started/locally/, for example:
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-python -c "import torch; print(torch.cuda.is_available())"   # must print True
-
-# 2. Everything else
-pip install -r requirements.txt
-pip install -e .
-pytest                                                      # synthetic end-to-end test
+uv venv --python 3.12 .venv
+uv pip install --python .venv\Scripts\python.exe torch torchvision --index-url https://download.pytorch.org/whl/cu130
+uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+uv pip install --python .venv\Scripts\python.exe -e .
+.venv\Scripts\python.exe -c "import torch; print(torch.cuda.is_available())"   # True
+.venv\Scripts\python.exe -m pytest -q                                          # no network, no GPU, no API
 ```
 
-LLM credentials: `ant auth login` (or set `ANTHROPIC_API_KEY`) for Claude, and
-`OPENAI_API_KEY` for OpenAI. Set `llm.providers.openai.model` in `config.yaml` before using it.
+Run commands as `.venv\Scripts\python.exe -m pstyle <command>` (or activate the venv and use `pstyle`).
+
+Claude credentials (needed only for step 4): `ant auth login`, or set `ANTHROPIC_API_KEY`.
+API use is billed to a Claude Console organisation, separate from a claude.ai subscription.
 
 ## Workflow
 
 Every step reads and writes files under `data/` and `results/`, so you can stop and resume.
+Downloads skip files already on disk.
 
 ```powershell
 # 1. Data
-pstyle loc-download            # Library of Congress FSA/OWI (public domain), ~hours: rate-limited
-pstyle unsplash-download       # first unzip Unsplash Lite into data/raw/unsplash-lite/
-pstyle own-import              # data/raw/own/<your name>/<shoot>/*.jpg
+pstyle loc-download            # FSA/OWI: Photogrammar metadata + LoC images (public domain), ~4 h
+pstyle commons-download        # Wikimedia Commons "Quality images by user" (CC BY-SA), ~3-4 h
+pstyle unsplash-download       # optional: first unzip Unsplash Lite into data/raw/unsplash-lite/
+pstyle own-import              # optional: data/raw/own/<your name>/<shoot>/*.jpg
 pstyle preprocess              # trims scan borders, resizes to 768 px
 
 # 2. Embeddings and leak-free splits
 pstyle embed --backbone clip_b16
 pstyle split                   # dedup + split by shoot; holds out 2 photographers per pool
+pstyle dataset-stats           # per-photographer table + example grid (Methods chapter)
 pstyle embed --backbone siglip_b16
 pstyle embed --backbone dinov2_b14
 pstyle embed --backbone clip_b16 --gray      # robustness: no colour information
 
 # 3. Trained models (pools: archive, modern)
-pstyle probe  --pool archive --backbone clip_b16      # tier 1, minutes on CPU
+pstyle probe  --pool archive --backbone clip_b16      # tier 1, minutes
+pstyle probe  --pool archive --backbone siglip_b16
 pstyle probe  --pool archive --backbone dinov2_b14
+pstyle probe  --pool archive --backbone clip_b16 --gray
 pstyle metric --pool archive --backbone clip_b16      # tier 2, style space + open-set
 pstyle finetune --pool archive                        # tier 3, GPU, ~1 h per pool
 
-# 4. LLM baselines: always pilot first to measure cost
-pstyle llm --pool archive --pilot
-pstyle llm-cost
-pstyle llm --pool archive                                   # fewshot_k1/3/5 + describe
-pstyle llm --pool archive --conditions closed_zero open_zero # names: archive only
+# 4. LLM baselines (Claude). Hard limit: llm.budget_usd in config.yaml (50 USD).
+pstyle llm --pool archive --pilot --estimate     # price only, no API calls
+pstyle llm --pool archive --pilot                # 50 test images: measures real cost
+pstyle llm-cost                                  # spend so far vs. budget
+pstyle llm --pool archive --estimate             # price the full run with measured costs
+pstyle llm --pool archive [--batch]              # fewshot_k1/3/5 + describe; --batch = 50% price, slower
+pstyle llm --pool archive --conditions closed_zero open_zero   # names: archive only
 pstyle memorization --pool archive
 
 # 5. Results
@@ -68,6 +74,11 @@ pstyle compare --pool archive  # McNemar + bootstrap for all pairs, Holm-correct
 ```
 
 Repeat steps 3–5 with `--pool modern`.
+
+**LLM budget rules.** Every run is priced first (a dry pass finds the calls not in the cache);
+a run that would exceed the budget does not start, and every paid call checks the budget again.
+Run one `pstyle llm` at a time. An interrupted `--batch` run is collected, not paid again, on
+the next run (`results/llm_batches/`).
 
 ## Design decisions to describe in the methods chapter
 
