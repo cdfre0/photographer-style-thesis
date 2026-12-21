@@ -57,6 +57,7 @@ def main(argv=None) -> None:
     sub.add_parser("llm-cost", help="token usage and cost of all cached LLM calls")
 
     sub.add_parser("report", help="summary tables, confusion matrices, UMAP plots")
+    sub.add_parser("dataset-stats", help="per-photographer dataset table and example grid")
 
     p = sub.add_parser("compare", help="paired tests: two prediction files, or all pairs in a pool")
     p.add_argument("files", nargs="*")
@@ -105,6 +106,9 @@ def main(argv=None) -> None:
     elif args.cmd == "llm-cost":
         from pstyle.llm.providers import cost_summary
         cost_summary(cfg)
+    elif args.cmd == "dataset-stats":
+        from pstyle.eval import datastats
+        datastats.run(cfg)
     elif args.cmd == "report":
         from pstyle.eval import report
         report.run(cfg)
