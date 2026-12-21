@@ -73,14 +73,30 @@ def example_grid(cfg: dict, t: pd.DataFrame, out, per: int = 4, cell: int = 160,
     return shown
 
 
-def credits(t: pd.DataFrame, ids: list[str]) -> pd.DataFrame:
+def credits(cfg: dict, t: pd.DataFrame, ids: list[str]) -> pd.DataFrame:
     """Author, licence and source page of every image in a figure, in grid order. CC BY and
     CC BY-SA photos (Commons) must be credited where the figure is used, e.g. in its caption
     or in an appendix: author, licence, link."""
     rows = t.set_index("image_id").loc[ids]
+    artist = _commons_artists(cfg).reindex(rows.index).fillna("")   # Artist field of the file page
+    # Short Artist values are the name to credit; long ones are credit instructions (kept whole
+    # in artist_field: some authors state exactly how they want to be credited, follow that).
+    author = [a if a and len(a) <= 60 else p for a, p in zip(artist, rows.photographer)]
     return pd.DataFrame({"position": range(1, len(ids) + 1), "image_id": ids,
-                         "author": rows.photographer.values, "title": rows.title.values,
-                         "licence": rows.license.values, "source_page": rows.url.values})
+                         "author": author, "uploader": rows.photographer.values,
+                         "artist_field": artist.values,
+                         "title": rows.title.values, "licence": rows.license.values,
+                         "source_page": rows.url.values})
+
+
+def _commons_artists(cfg: dict) -> pd.Series:
+    from pstyle.config import resolve
+    from pstyle.data.commons import _plain
+    f = resolve(cfg, (cfg.get("commons") or {}).get("cache_dir", "data/raw/commons")) / "images.csv"
+    if not f.exists():
+        return pd.Series(dtype=str)
+    a = pd.read_csv(f, dtype=str, keep_default_na=False).set_index("image_id").artist.map(_plain)
+    return a[a != ""]
 
 
 def run(cfg: dict) -> None:
@@ -99,7 +115,7 @@ def run(cfg: dict) -> None:
                   f"{int(total.groups)} shoots\n\n" + _md(tab) + "\n")
         print(f"[{pool}]\n{tab.to_string(index=False)}\n")
         shown = example_grid(cfg, t, rep / f"examples__{pool}.png")
-        credits(t, shown).to_csv(rep / f"examples__{pool}__credits.csv", index=False)
+        credits(cfg, t, shown).to_csv(rep / f"examples__{pool}__credits.csv", index=False)
     (rep / "dataset_summary.md").write_text("\n".join(md), encoding="utf-8")
     print(f"Reports in {rep}")
 
