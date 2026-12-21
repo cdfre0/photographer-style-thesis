@@ -14,6 +14,8 @@ Columns
 """
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -54,7 +56,18 @@ def update_manifest(cfg: dict, source: str, rows: list[dict]) -> pd.DataFrame:
         dups = new.image_id[new.image_id.duplicated()].head().tolist()
         raise ValueError(f"Duplicate image ids in manifest, e.g. {dups}")
     p.parent.mkdir(parents=True, exist_ok=True)
-    new.to_csv(p, index=False)
+    # Atomic replace: two downloaders may update the manifest at the same time, and a reader
+    # must never see a half-written file.
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+    new.to_csv(tmp, index=False)
+    for attempt in range(20):
+        try:
+            os.replace(tmp, p)
+            break
+        except PermissionError:      # Windows: the target is open in another process
+            time.sleep(0.25 * (attempt + 1))
+    else:
+        raise PermissionError(f"Could not replace {p}")
     return new
 
 

@@ -394,8 +394,8 @@ def evaluate(cat: dict, files: list[dict], c: dict, trusted: bool = False) -> tu
     trusted: the category was named in `include`, so the bot/organisation name check is skipped.
     """
     name = category_name(cat["title"])
-    st = {"order": -1, "category": cat["title"], "category_pageid": cat["pageid"], "name": name, "user": "",
-          "category_files": cat["files"], "listed": len(files), "uploader_share": 0.0,
+    st = {"order": -1, "category": cat["title"], "category_pageid": cat["pageid"], "name": name,
+          "user": "", "category_files": cat["files"], "listed": len(files), "uploader_share": 0.0,
           "jpeg_share": 0.0, "eligible": 0, "n_dates": 0, "exif_date_share": 0.0,
           "artist_match_share": 0.0, "status": ""}
     if not files:

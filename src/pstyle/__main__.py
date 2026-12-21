@@ -13,6 +13,7 @@ def main(argv=None) -> None:
 
     sub.add_parser("loc-download", help="FSA/OWI archive: Photogrammar metadata + tile.loc.gov images")
     sub.add_parser("unsplash-download", help="select and download Unsplash Lite photographers")
+    sub.add_parser("commons-download", help="Wikimedia Commons 'Quality images by user' photographers")
     sub.add_parser("own-import", help="register your own photos from data/raw/own/")
 
     p = sub.add_parser("preprocess", help="trim borders, resize, save clean JPEGs")
@@ -70,6 +71,9 @@ def main(argv=None) -> None:
     elif args.cmd == "unsplash-download":
         from pstyle.data import unsplash
         unsplash.download(cfg)
+    elif args.cmd == "commons-download":
+        from pstyle.data import commons
+        commons.download(cfg)
     elif args.cmd == "own-import":
         from pstyle.data import own
         own.import_photos(cfg)

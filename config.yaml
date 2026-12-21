@@ -41,6 +41,20 @@ unsplash:
   max_per_photographer: 300
   image_width: 1024
 
+commons:
+  # Wikimedia Commons "Quality images by <user>" categories: the uploader is the photographer.
+  # Selection rule and grouping: see pstyle/data/commons.py.
+  parent_category: "Quality images by user"
+  n_photographers: 25
+  min_images: 150
+  max_per_photographer: 300
+  thumb_width: 960          # standard Wikimedia thumbnail width
+  request_delay_s: 7.0      # unidentified clients get 10 API requests/min
+  download_delay_s: 1.0
+  max_listed: 1000          # bigger categories: seeded random sample
+  exclude: []
+  include: []
+
 own:
   # Layout: data/raw/own/<photographer name>/<shoot folder>/*.jpg
   # Put your own photos under your name; friends (with consent) under theirs.
@@ -66,7 +80,7 @@ splits:
 # Each pool is one classification problem; its classes are all photographers in those sources.
 pools:
   archive: [loc]
-  modern: [unsplash, own]       # your own photos compete with Unsplash photographers
+  modern: [unsplash, own, commons]   # contemporary, less famous photographers
 
 backbones:
   clip_b16:   {kind: open_clip, model: ViT-B-16, pretrained: openai}
