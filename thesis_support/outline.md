@@ -27,8 +27,7 @@ hypothesis per research question:
   - H1c (added 2026-12-21, before its result was computed): the full embedding beats a probe on
     subject scores alone (51 fixed CLIP subjects), i.e. photographers are recognised by more than
     what they photograph. Motivated by the Commons contact sheet (several uploaders specialise in
-    one subject). Concept-bottleneck idea: Koh et al. 2020; Yang et al. 2023 (LaBo) — add to
-    bibliography if used.
+    one subject). Concept-bottleneck construction [71, 72].
   - Controls reported with H1, not hypotheses: shoot-disjoint vs random split (leakage size);
     central 70% crop (archive marks at the edges).
 - **RQ2** How does a vision-LLM (Claude) compare with the trained models on the same candidate sets?

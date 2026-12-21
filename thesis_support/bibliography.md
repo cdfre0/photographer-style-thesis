@@ -117,6 +117,11 @@ Two findings that shape the framing:
 - **[69]** T. Arnold, S. Maples, L. Tilton, and L. Wexler, "Uncovering latent metadata in the FSA-OWI photographic archive," *Digit. Humanit. Q.*, vol. 11, no. 2, 2017. → Frames on one strip share photographer, date, place: split by strip.
 - **[70] ★** T. Arnold and L. Tilton, "Distant viewing: Analyzing large visual corpora," *Digit. Scholarship Humanit.*, vol. 34, suppl. 1, pp. i3–i16, 2019, doi: 10.1093/llc/fqz013.
 
+## H. Interpretable concepts (for the subject control, H1c) — added 2026-12-21, verified on the publishers' pages
+
+- **[71]** P. W. Koh, T. Nguyen, Y. S. Tang, S. Mussmann, E. Pierson, B. Kim and P. Liang, "Concept bottleneck models," in *Proc. 37th Int. Conf. Mach. Learn. (ICML)*, PMLR, vol. 119, pp. 5338–5348, 2020. — Supports: predicting through a layer of human-named concepts; the subject profile is such a layer (51 subjects), used here as a control, not as the main model.
+- **[72]** Y. Yang, A. Panagopoulou, S. Zhou, D. Jin, C. Callison-Burch and M. Yatskar, "Language in a bottle: Language model guided concept bottlenecks for interpretable image classification," in *Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)*, 2023, pp. 19187–19197. — Supports: concepts scored with CLIP image–text similarity, then a linear classifier on the scores (same construction as `pstyle topics` + `probe --topics`).
+
 ## Data sources
 
 - **[D1]** Library of Congress, Prints & Photographs Div., "FSA/OWI Black-and-White Negatives." https://www.loc.gov/collections/fsa-owi-black-and-white-negatives/ — "No known restrictions on publication."
