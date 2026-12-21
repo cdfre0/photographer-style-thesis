@@ -22,6 +22,16 @@ class Resp:
         self.headers = {"content-type": ctype, **(headers or {})}
         self._data, self.content = data, content
 
+    # Streaming interface used by download.download_file.
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def iter_content(self, chunk_size=1):
+        yield self.content
+
     def json(self):
         return self._data
 
@@ -62,7 +72,7 @@ class FakeSession:
         self.headers: dict = {}
         self.api_calls, self.file_calls = [], []
 
-    def get(self, url, params=None, timeout=None):
+    def get(self, url, params=None, timeout=None, stream=False):
         if url != commons.API:
             self.file_calls.append(url)
             return Resp(content=b"\xff\xd8 fake jpeg", ctype="image/jpeg")
@@ -333,7 +343,7 @@ def test_download_writes_manifest_attribution_and_is_free_on_rerun(cfg, monkeypa
 
 def test_failed_downloads_are_skipped_and_retried_on_rerun(cfg, monkeypatch):
     class Flaky(FakeSession):
-        def get(self, url, params=None, timeout=None):
+        def get(self, url, params=None, timeout=None, stream=False):
             if url != commons.API and len(self.file_calls) % 2 == 0:
                 self.file_calls.append(url)
                 return Resp(404, ctype="text/html")

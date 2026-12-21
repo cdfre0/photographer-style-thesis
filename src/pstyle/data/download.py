@@ -7,6 +7,7 @@ from pathlib import Path
 import requests
 
 USER_AGENT = "pstyle-thesis-research/0.1 (academic research; python-requests)"
+MAX_TRANSFER_S = 90
 
 
 def session() -> requests.Session:
@@ -39,14 +40,21 @@ def download_file(s: requests.Session, url: str, dest: Path, retries: int = 4) -
     dest.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(retries):
         try:
-            r = s.get(url, timeout=120)
-            if r.status_code == 429 or r.status_code >= 500:
-                time.sleep(2 ** (attempt + 2))
-                continue
-            if r.status_code != 200 or not r.headers.get("content-type", "").startswith("image"):
-                return False
+            # Short connect/read timeouts plus a cap on the whole transfer: a stalled
+            # connection that trickles bytes would otherwise block a run for many minutes.
+            with s.get(url, timeout=(10, 30), stream=True) as r:
+                if r.status_code == 429 or r.status_code >= 500:
+                    time.sleep(2 ** (attempt + 2))
+                    continue
+                if r.status_code != 200 or not r.headers.get("content-type", "").startswith("image"):
+                    return False
+                start, chunks = time.monotonic(), []
+                for chunk in r.iter_content(64 * 1024):
+                    chunks.append(chunk)
+                    if time.monotonic() - start > MAX_TRANSFER_S:
+                        raise requests.Timeout(f"transfer took over {MAX_TRANSFER_S} s")
             tmp = dest.with_suffix(dest.suffix + ".part")
-            tmp.write_bytes(r.content)
+            tmp.write_bytes(b"".join(chunks))
             tmp.replace(dest)
             return True
         except requests.RequestException:
