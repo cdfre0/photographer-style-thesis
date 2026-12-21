@@ -38,6 +38,8 @@ def main(argv=None) -> None:
         if name == "probe":
             p.add_argument("--center", type=float, default=0.0,
                            help="embeddings of the central crop (see embed --center)")
+            p.add_argument("--random-split", action="store_true",
+                           help="leakage control: random image-level split instead of by shoot")
 
     p = sub.add_parser("finetune", help="tier 3: fine-tune CLIP ViT-B/16 (GPU)")
     p.add_argument("--pool", required=True)
@@ -94,7 +96,7 @@ def main(argv=None) -> None:
         splits.run(cfg)
     elif args.cmd == "probe":
         from pstyle.models import probe
-        probe.run(cfg, args.pool, args.backbone, args.gray, args.center)
+        probe.run(cfg, args.pool, args.backbone, args.gray, args.center, args.random_split)
     elif args.cmd == "metric":
         from pstyle.models import metric
         metric.run(cfg, args.pool, args.backbone, args.gray)

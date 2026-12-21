@@ -118,3 +118,18 @@ def test_end_to_end_probe_metric_report(cfg):
     assert {"probe_clip_b16", "metric_clip_b16", "llm_fake_fewshot_k3"} <= set(out.method)
     pairs = compare.compare_pool(cfg, "archive")
     assert len(pairs) == 3 and pairs.p_holm.between(0, 1).all()
+
+
+def test_random_resplit_ignores_groups():
+    from pstyle.models.common import PoolData
+    rows = [{"image_id": f"i{p}_{k}", "label": f"loc:p{p}", "group": f"g{p}_{k // 10}",
+             "split": "unseen" if p == 2 else ["train", "val", "test"][(k // 10) % 3]}
+            for p in range(3) for k in range(100)]
+    d = PoolData(pd.DataFrame(rows), np.zeros((300, 2)), ["loc:p0", "loc:p1"])
+    r = d.random_resplit({"train": 0.7, "val": 0.15, "test": 0.15}, seed=0)
+    seen = r.table[r.table.label != "loc:p2"]
+    assert seen.split.value_counts().to_dict() == {"train": 140, "val": 30, "test": 30}
+    assert (r.table.split[r.table.label == "loc:p2"] == "unseen").all()
+    # Shoots now straddle splits (that is the point of the control).
+    assert (seen.groupby("group").split.nunique() > 1).any()
+    assert (d.table.split == pd.DataFrame(rows).split).all()        # original untouched

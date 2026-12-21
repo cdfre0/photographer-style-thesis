@@ -24,6 +24,24 @@ class PoolData:
         idx = {c: i for i, c in enumerate(self.classes)}
         return np.array([idx[l] for l in table.label])
 
+    def random_resplit(self, ratios: dict[str, float], seed: int) -> "PoolData":
+        """Leakage control: reassign train/val/test per image at random (stratified by
+        photographer, same ratios), ignoring shoots, as a random split would. Unseen
+        photographers keep their split. Compare with the shoot-disjoint result to measure
+        how much frames of the same shoot in train and test inflate accuracy."""
+        t = self.table.copy()
+        rng = np.random.default_rng(seed)
+        names = list(ratios)
+        cum = np.cumsum([ratios[n] for n in names]) / sum(ratios.values())
+        seen = t.split.isin(names)
+        for lab in t.label[seen].unique():
+            idx = t.index[seen & (t.label == lab)].to_numpy().copy()
+            rng.shuffle(idx)
+            bounds = np.round(cum * len(idx)).astype(int)
+            for name, part in zip(names, np.split(idx, bounds[:-1])):
+                t.loc[part, "split"] = name
+        return PoolData(t, self.X, self.classes)
+
 
 def load_pool(cfg: dict, pool: str, backbone: str, grayscale: bool = False,
               center: float = 0.0) -> PoolData:
