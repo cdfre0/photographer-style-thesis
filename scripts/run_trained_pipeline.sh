@@ -17,12 +17,15 @@ step() { echo; echo "=== $(date +%T) $*"; $P "$@"; }
   step embed --backbone dinov2_b14
   step embed --backbone clip_b16 --gray
   step embed --backbone clip_b16 --center 0.7
+  step topics                # subject scores + per-photographer subject profiles
   for pool in archive modern; do
     for bb in clip_b16 siglip_b16 dinov2_b14; do
       step probe --pool $pool --backbone $bb
     done
     step probe  --pool $pool --backbone clip_b16 --gray
     step probe  --pool $pool --backbone clip_b16 --center 0.7
+    step probe  --pool $pool --backbone clip_b16 --topics          # subject-only control
+    step probe  --pool $pool --backbone clip_b16 --random-split    # leakage control
     step metric --pool $pool --backbone clip_b16
     step metric --pool $pool --backbone dinov2_b14
     step finetune --pool $pool

@@ -137,3 +137,61 @@ llm:
 eval:
   bootstrap: 10000
   ece_bins: 15
+
+# ---------------------------------------------------------------- subject-matter control
+# Fixed before any subject result was seen (2026-12-21). Covers both pools. Do not tune it on
+# the results: that would turn the control into a fitted model.
+topics:
+  template: "a photo of {}."
+  subjects:
+    - farmers working in a field
+    - a farm with barns
+    - farm animals
+    - a horse
+    - migrant workers
+    - a family in front of their home
+    - children
+    - a portrait of a person
+    - a group of people
+    - a crowd at an event
+    - workers in a factory
+    - machinery
+    - a small town main street
+    - a city street
+    - storefronts and signs
+    - a house
+    - a room interior
+    - a kitchen
+    - a church
+    - a church interior
+    - a classroom
+    - soldiers
+    - a train or railway
+    - a car or truck
+    - a road
+    - a boat
+    - a harbour
+    - a landscape
+    - a mountain
+    - a forest
+    - a river or lake
+    - the sea and coast
+    - a sunset
+    - snow
+    - flowers
+    - a plant or leaves
+    - an insect
+    - a bird
+    - a castle
+    - a palace or monument
+    - a sculpture or statue
+    - a painting or religious art
+    - a museum exhibit
+    - food
+    - a market
+    - a night scene
+    - a city skyline
+    - a close-up of an object
+    - a sign with text
+    - a musician or performer
+    - a festival or parade

@@ -40,6 +40,8 @@ def main(argv=None) -> None:
                            help="embeddings of the central crop (see embed --center)")
             p.add_argument("--random-split", action="store_true",
                            help="leakage control: random image-level split instead of by shoot")
+            p.add_argument("--topics", action="store_true",
+                           help="subject control: probe on CLIP subject scores only (run `topics` first)")
 
     p = sub.add_parser("finetune", help="tier 3: fine-tune CLIP ViT-B/16 (GPU)")
     p.add_argument("--pool", required=True)
@@ -65,6 +67,8 @@ def main(argv=None) -> None:
 
     sub.add_parser("report", help="summary tables, confusion matrices, UMAP plots")
     sub.add_parser("dataset-stats", help="per-photographer dataset table and example grid")
+    p = sub.add_parser("topics", help="subject control: CLIP zero-shot subject scores + profiles")
+    p.add_argument("--backbone", default="clip_b16")
 
     p = sub.add_parser("compare", help="paired tests: two prediction files, or all pairs in a pool")
     p.add_argument("files", nargs="*")
@@ -96,7 +100,8 @@ def main(argv=None) -> None:
         splits.run(cfg)
     elif args.cmd == "probe":
         from pstyle.models import probe
-        probe.run(cfg, args.pool, args.backbone, args.gray, args.center, args.random_split)
+        probe.run(cfg, args.pool, args.backbone, args.gray, args.center, args.random_split,
+                  args.topics)
     elif args.cmd == "metric":
         from pstyle.models import metric
         metric.run(cfg, args.pool, args.backbone, args.gray)
@@ -113,6 +118,9 @@ def main(argv=None) -> None:
     elif args.cmd == "llm-cost":
         from pstyle.llm.providers import cost_summary
         cost_summary(cfg)
+    elif args.cmd == "topics":
+        from pstyle.features import topics
+        topics.run(cfg, args.backbone)
     elif args.cmd == "dataset-stats":
         from pstyle.eval import datastats
         datastats.run(cfg)

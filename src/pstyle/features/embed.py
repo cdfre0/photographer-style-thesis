@@ -73,17 +73,19 @@ def center_crop(img: Image.Image, frac: float) -> Image.Image:
     return img.crop((dx, dy, w - dx, h - dy))
 
 
-def variant_suffix(grayscale: bool = False, center: float = 0.0) -> str:
-    return f"{'_gray' if grayscale else ''}{f'_c{round(center * 100)}' if center else ''}"
+def variant_suffix(grayscale: bool = False, center: float = 0.0, topics: bool = False) -> str:
+    return (f"{'_gray' if grayscale else ''}{f'_c{round(center * 100)}' if center else ''}"
+            f"{'_topics' if topics else ''}")
 
 
-def emb_file(cfg: dict, backbone: str, grayscale: bool = False, center: float = 0.0) -> Path:
-    return path(cfg, "embeddings") / f"{backbone}{variant_suffix(grayscale, center)}.npz"
+def emb_file(cfg: dict, backbone: str, grayscale: bool = False, center: float = 0.0,
+             topics: bool = False) -> Path:
+    return path(cfg, "embeddings") / f"{backbone}{variant_suffix(grayscale, center, topics)}.npz"
 
 
 def load_embeddings(cfg: dict, backbone: str, grayscale: bool = False,
-                    center: float = 0.0) -> dict[str, np.ndarray]:
-    f = emb_file(cfg, backbone, grayscale, center)
+                    center: float = 0.0, topics: bool = False) -> dict[str, np.ndarray]:
+    f = emb_file(cfg, backbone, grayscale, center, topics)
     if not f.exists():
         raise FileNotFoundError(f"{f} missing. Run `pstyle embed --backbone {backbone}` first.")
     d = np.load(f, allow_pickle=False)

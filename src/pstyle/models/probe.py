@@ -11,8 +11,12 @@ from pstyle.models.common import load_pool
 
 
 def run(cfg: dict, pool: str, backbone: str, grayscale: bool = False, center: float = 0.0,
-        random_split: bool = False) -> None:
-    d = load_pool(cfg, pool, backbone, grayscale, center)
+        random_split: bool = False, topics: bool = False) -> None:
+    d = load_pool(cfg, pool, backbone, grayscale, center, topics)
+    if topics:          # subject scores are not unit vectors: put them on one scale
+        from sklearn.preprocessing import StandardScaler
+        tr_mask = d.table.split.isin(["train"]).values
+        d.X = StandardScaler().fit(d.X[tr_mask]).transform(d.X).astype(np.float32)
     if random_split:
         sc = cfg["splits"]
         d = d.random_resplit({"train": sc["train"], "val": sc["val"], "test": sc["test"]},
@@ -42,5 +46,6 @@ def run(cfg: dict, pool: str, backbone: str, grayscale: bool = False, center: fl
     te, Xte = d.part("test", "unseen")
     S = np.zeros((len(te), len(d.classes)))
     S[:, clf.classes_] = clf.predict_proba(Xte)
-    method = f"probe_{backbone}{variant_suffix(grayscale, center)}{'_randsplit' if random_split else ''}"
+    method = (f"probe_{backbone}{variant_suffix(grayscale, center, topics)}"
+              f"{'_randsplit' if random_split else ''}")
     predictions.save(cfg, method, pool, predictions.from_scores(te, d.classes, S))
