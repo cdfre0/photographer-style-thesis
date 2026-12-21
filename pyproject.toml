@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pstyle"
+version = "0.1.0"
+description = "Identifying photographers' styles: trained vision models vs. multimodal LLMs (master thesis code)"
+requires-python = ">=3.10"
+
+[project.scripts]
+pstyle = "pstyle.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

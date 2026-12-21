@@ -1,0 +1,209 @@
+"""Run the LLM baselines on a pool.
+
+Photographers are split into episodes of `episode_size` (labels A, B, C, ...). Within an
+episode every test image is asked against the same candidates, so the reference gallery is
+a fixed prompt prefix that prompt caching reuses. The candidate list is saved with each
+prediction, so trained models can be re-scored on exactly the same choices.
+
+Conditions
+    fewshot_k<k>   k reference images per photographer, anonymous labels
+    describe       LLM writes style descriptions from the gallery, then classifies from text only
+    closed_zero    real names, no examples (only meaningful for famous photographers)
+    open_zero      "who took this?", no list (memorization-heavy; archive only)
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import string
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import pandas as pd
+from tqdm import tqdm
+
+from pstyle.config import path
+from pstyle.data.manifest import pool_table, proc_path
+from pstyle.eval import predictions
+from pstyle.llm import prompts
+from pstyle.llm.providers import get_provider
+
+
+def display_name(label: str) -> str:
+    """'loc:lange, dorothea' -> 'Dorothea Lange'."""
+    name = label.split(":", 1)[1]
+    if "," in name:
+        last, first = name.split(",", 1)
+        name = f"{first.strip()} {last.strip()}"
+    return name.title()
+
+
+def make_episodes(classes: list[str], size: int, rng) -> list[list[str]]:
+    classes = list(classes)
+    rng.shuffle(classes)
+    n = max(1, round(len(classes) / size))
+    return [list(map(str, chunk)) for chunk in np.array_split(classes, n)]
+
+
+def _rows_for(t: pd.DataFrame, classes: list[str], split: str, per_class: int, rng) -> pd.DataFrame:
+    parts = []
+    for c in classes:
+        rows = t[(t.label == c) & (t.split == split)]
+        parts.append(rows.sample(min(per_class, len(rows)), random_state=int(rng.integers(1e9))))
+    return pd.concat(parts)
+
+
+def _clip01(x) -> float:
+    try:
+        return float(min(1.0, max(0.0, float(x))))
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def _map_parallel(fn, items, workers: int, desc: str):
+    """First item alone (writes the prompt cache), the rest in parallel."""
+    items = list(items)
+    if not items:
+        return []
+    out = [fn(items[0])]
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        out += list(tqdm(ex.map(fn, items[1:]), total=len(items) - 1, desc=desc, unit="img"))
+    return out
+
+
+def run(cfg: dict, pool: str, provider_name: str, conditions: list[str], pilot: bool = False) -> None:
+    lc = cfg["llm"]
+    rng = np.random.default_rng(cfg["seed"])
+    prov = get_provider(cfg, provider_name)
+    t = pool_table(cfg, pool)
+    t = t[t.image_id.map(lambda i: proc_path(cfg, i).exists())]
+    classes = sorted(t.label[t.split == "train"].unique())
+    episodes = make_episodes(classes, lc["episode_size"], rng)
+    k_max = max(lc["few_shot_k"])
+
+    plan = []  # (episode index, letters->label, refs, test rows)
+    for e, ep in enumerate(episodes):
+        letters = dict(zip(string.ascii_uppercase, ep))
+        refs = {L: [proc_path(cfg, i) for i in
+                    _rows_for(t, [lab], "train", k_max, rng).image_id] for L, lab in letters.items()}
+        tests = _rows_for(t, ep, "test", lc["test_per_class"], rng).sample(frac=1, random_state=e)
+        plan.append((e, letters, refs, tests))
+    if pilot:
+        budget = lc["pilot"]
+        trimmed = []
+        for e, letters, refs, tests in plan:
+            take = tests.head(max(0, budget))
+            budget -= len(take)
+            if len(take):
+                trimmed.append((e, letters, refs, take))
+        plan = trimmed
+    n_tests = sum(len(p[3]) for p in plan)
+    print(f"{provider_name} on {pool}: {len(plan)} episode(s), {n_tests} test images per condition")
+
+    for cond in conditions:
+        rows = []
+        for e, letters, refs, tests in plan:
+            rows += _run_condition(cfg, prov, pool, cond, e, letters, refs, tests, classes, lc)
+        method = f"llm_{provider_name}_{cond}{'_pilot' if pilot else ''}"
+        predictions.save(cfg, method, pool, pd.DataFrame(rows))
+
+
+def _row(test, pred, conf, candidates, extra) -> dict:
+    return {"image_id": test.image_id, "source": test.source, "label": test.label, "split": "test",
+            "pred": pred, "confidence": conf, "top": json.dumps([pred]),
+            "candidates": json.dumps(candidates), "extra": json.dumps(extra, ensure_ascii=False)}
+
+
+def _run_condition(cfg, prov, pool, cond, e, letters, refs, tests, classes, lc) -> list[dict]:
+    candidates = list(letters.values())
+    workers = lc["workers"]
+    S = prompts.SYSTEM
+
+    if cond.startswith("fewshot_k"):
+        k = int(cond.removeprefix("fewshot_k"))
+        sub = {L: ps[:k] for L, ps in refs.items()}
+        schema = prompts.choice_schema(list(letters))
+
+        def one(test):
+            ans, _ = prov.complete(S, prompts.few_shot(sub, proc_path(cfg, test.image_id)), schema)
+            if ans is None:
+                return _row(test, "__refused__", 0.0, candidates, {"refused": True})
+            return _row(test, letters[ans["choice"]], _clip01(ans["confidence"]), candidates,
+                        {"letter": ans["choice"], "reasons": ans["reasons"]})
+
+        return _map_parallel(one, [r for _, r in tests.iterrows()], workers, f"{cond} ep{e}")
+
+    if cond == "describe":
+        ans, _ = prov.complete(S, prompts.describe(refs), prompts.describe_schema(list(letters)),
+                               max_tokens=16000)
+        if ans is None:
+            print(f"Episode {e}: description request refused; skipping.")
+            return []
+        desc = {d["label"]: d["description"] for d in ans["descriptions"]}
+        out = path(cfg, "reports") / f"descriptions__{prov.name}__{pool}__ep{e}.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({letters[L]: d for L, d in desc.items()}, indent=2,
+                                  ensure_ascii=False), encoding="utf-8")
+        schema = prompts.choice_schema(list(letters))
+
+        def one(test):
+            a, _ = prov.complete(S, prompts.from_descriptions(desc, proc_path(cfg, test.image_id)), schema)
+            if a is None:
+                return _row(test, "__refused__", 0.0, candidates, {"refused": True})
+            return _row(test, letters[a["choice"]], _clip01(a["confidence"]), candidates,
+                        {"letter": a["choice"], "reasons": a["reasons"]})
+
+        return _map_parallel(one, [r for _, r in tests.iterrows()], workers, f"{cond} ep{e}")
+
+    if cond == "closed_zero":
+        names = {display_name(c): c for c in candidates}
+        schema = prompts.choice_schema(sorted(names))
+
+        def one(test):
+            order = sorted(names)
+            # Stable per-image shuffle (Python's hash() changes between runs).
+            seed = int(hashlib.sha1(test.image_id.encode()).hexdigest()[:8], 16)
+            np.random.default_rng(seed).shuffle(order)
+            a, _ = prov.complete(S, prompts.closed_zero(order, proc_path(cfg, test.image_id)), schema)
+            if a is None:
+                return _row(test, "__refused__", 0.0, candidates, {"refused": True})
+            return _row(test, names[a["choice"]], _clip01(a["confidence"]), candidates,
+                        {"reasons": a["reasons"]})
+
+        return _map_parallel(one, [r for _, r in tests.iterrows()], workers, f"{cond} ep{e}")
+
+    if cond == "open_zero":
+        def one(test):
+            a, _ = prov.complete(S, prompts.open_zero(proc_path(cfg, test.image_id)), prompts.OPEN_SCHEMA)
+            if a is None:
+                return _row(test, "__refused__", 0.0, classes, {"refused": True})
+            guess = a["photographer"].lower()
+            # Match by last name against every photographer in the pool.
+            hits = [c for c in classes if display_name(c).split()[-1].lower() in guess]
+            pred = hits[0] if len(hits) == 1 else f"__other__:{a['photographer']}"
+            return _row(test, pred, _clip01(a["confidence"]), classes,
+                        {"answer": a["photographer"], "reasons": a["reasons"]})
+
+        return _map_parallel(one, [r for _, r in tests.iterrows()], workers, f"{cond} ep{e}")
+
+    raise ValueError(f"Unknown condition {cond}")
+
+
+def memorization(cfg: dict, pool: str, provider_name: str) -> None:
+    """Ask whether the model recognises each test photo; saves a flag per image."""
+    prov = get_provider(cfg, provider_name)
+    t = pool_table(cfg, pool)
+    t = t[(t.split == "test") & t.image_id.map(lambda i: proc_path(cfg, i).exists())]
+
+    def one(test):
+        a, _ = prov.complete(prompts.SYSTEM, prompts.memorization(proc_path(cfg, test.image_id)),
+                             prompts.MEMO_SCHEMA, max_tokens=4000)
+        a = a or {"recognized": False, "title": "", "photographer": "", "location": "", "year": ""}
+        return {"image_id": test.image_id, "label": test.label, **a}
+
+    rows = _map_parallel(one, [r for _, r in t.iterrows()], cfg["llm"]["workers"], "memorization")
+    out = path(cfg, "reports") / f"memorization__{provider_name}__{pool}.csv"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    df = pd.DataFrame(rows)
+    df.to_csv(out, index=False)
+    print(f"{df.recognized.mean():.1%} of {len(df)} test photos recognised -> {out}")

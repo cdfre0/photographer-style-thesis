@@ -1,0 +1,116 @@
+# All paths are relative to this file's folder.
+seed: 42
+
+paths:
+  manifest: data/manifest.csv          # one row per image, all sources
+  splits: data/splits.csv              # image_id -> train/val/test/unseen/dup/excluded
+  raw_images: data/images/raw          # downloaded originals (archive, Unsplash)
+  proc_images: data/images/proc        # preprocessed copies used by every model
+  embeddings: data/embeddings
+  predictions: results/predictions
+  reports: results/reports
+  checkpoints: checkpoints
+  llm_cache: results/llm_cache
+
+# ---------------------------------------------------------------- data sources
+loc:
+  collection: fsa-owi-black-and-white-negatives
+  # Names exactly as the Library of Congress writes them ("last, first").
+  photographers:
+    - "lange, dorothea"
+    - "evans, walker"
+    - "lee, russell"
+    - "rothstein, arthur"
+    - "delano, jack"
+    - "vachon, john"
+    - "wolcott, marion post"
+    - "collier, john"
+  max_per_photographer: 1500
+  request_delay_s: 3.5        # loc.gov rate limits are strict; keep this >= 3
+  download_delay_s: 1.0
+
+unsplash:
+  dataset_dir: data/raw/unsplash-lite   # unzip the Unsplash Lite download here
+  min_photos: 50                        # keep photographers with at least this many photos
+  max_photographers: 40
+  max_per_photographer: 300
+  image_width: 1024
+
+own:
+  # Layout: data/raw/own/<photographer name>/<shoot folder>/*.jpg
+  # Put your own photos under your name; friends (with consent) under theirs.
+  root: data/raw/own
+
+# ---------------------------------------------------------------- processing
+preprocess:
+  max_side: 768
+  jpeg_quality: 92
+  crop_borders_sources: [loc]   # trim scan borders / film edges
+  inset_crop: 0.02              # extra crop on each side after border trimming
+
+splits:
+  train: 0.70
+  val: 0.15
+  test: 0.15
+  min_images: 50                # photographers with fewer images are excluded
+  min_groups: 3                 # need >= 3 shoots/assignments to split without leakage
+  unseen_per_pool: 2            # photographers held out entirely, for the open-set test
+  dedup_backbone: clip_b16
+  dedup_threshold: 0.95         # cosine similarity above this = near-duplicate
+
+# Each pool is one classification problem; its classes are all photographers in those sources.
+pools:
+  archive: [loc]
+  modern: [unsplash, own]       # your own photos compete with Unsplash photographers
+
+backbones:
+  clip_b16:   {kind: open_clip, model: ViT-B-16, pretrained: openai}
+  siglip_b16: {kind: open_clip, model: ViT-B-16-SigLIP, pretrained: webli}
+  dinov2_b14: {kind: hf, model: facebook/dinov2-base}
+
+# ---------------------------------------------------------------- trained models
+probe:
+  C_grid: [0.01, 0.1, 1.0, 10.0, 100.0]
+
+metric:
+  proj_dims: [512, 256]
+  temperature: 0.1
+  classes_per_batch: 16
+  images_per_class: 8
+  steps: 3000
+  lr: 0.001
+  eval_every: 100
+  patience: 10                  # evaluations without improvement before stopping
+
+finetune:
+  model: ViT-B-16
+  pretrained: openai
+  unfreeze_last: 4              # transformer blocks to train; the rest stay frozen
+  epochs: 10
+  batch_size: 32                # lower to 16 if you run out of GPU memory
+  lr_backbone: 1.0e-5
+  lr_head: 1.0e-3
+  weight_decay: 0.05
+  num_workers: 2
+
+# ---------------------------------------------------------------- LLM baselines
+llm:
+  providers:
+    claude:
+      model: claude-opus-5-5
+      effort: medium
+    openai:
+      model: null               # set to the OpenAI vision model you test, e.g. from their model list
+  max_side: 768                 # images are resized before sending (controls token cost)
+  episode_size: 8               # photographers per few-shot episode (A..H)
+  few_shot_k: [1, 3, 5]
+  test_per_class: 25            # test images per photographer per episode (cost control)
+  pilot: 50                     # `pstyle llm --pilot` runs only this many test images
+  workers: 4
+  # USD per million tokens, used only for the cost summary. Check current prices before relying on them.
+  prices:
+    claude-opus-5-5: {input: 4.0, output: 20.0, cache_read: 0.2, cache_write: 5.0}
+
+eval:
+  bootstrap: 10000
+  ece_bins: 15

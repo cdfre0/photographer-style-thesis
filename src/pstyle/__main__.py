@@ -1,0 +1,116 @@
+"""Command line: `python -m pstyle <command> [options]` (or `pstyle ...` after `pip install -e .`)."""
+from __future__ import annotations
+
+import argparse
+
+from pstyle.config import load_config
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(prog="pstyle", description=__doc__)
+    ap.add_argument("--config", default=None, help="path to config.yaml")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("loc-download", help="download the Library of Congress FSA/OWI archive photos")
+    sub.add_parser("unsplash-download", help="select and download Unsplash Lite photographers")
+    sub.add_parser("own-import", help="register your own photos from data/raw/own/")
+
+    p = sub.add_parser("preprocess", help="trim borders, resize, save clean JPEGs")
+    p.add_argument("--force", action="store_true")
+
+    p = sub.add_parser("embed", help="compute frozen embeddings for one backbone")
+    p.add_argument("--backbone", required=True)
+    p.add_argument("--gray", action="store_true", help="grayscale images first (robustness run)")
+    p.add_argument("--batch-size", type=int, default=64)
+    p.add_argument("--force", action="store_true")
+
+    sub.add_parser("split", help="deduplicate and split by shoot (needs dedup backbone embeddings)")
+
+    for name, helptext in [("probe", "tier 1: logistic-regression probe"),
+                           ("metric", "tier 2: metric learning (style space)")]:
+        p = sub.add_parser(name, help=helptext)
+        p.add_argument("--pool", required=True)
+        p.add_argument("--backbone", required=True)
+        p.add_argument("--gray", action="store_true")
+
+    p = sub.add_parser("finetune", help="tier 3: fine-tune CLIP ViT-B/16 (GPU)")
+    p.add_argument("--pool", required=True)
+    p.add_argument("--gray", action="store_true")
+
+    p = sub.add_parser("llm", help="LLM baselines")
+    p.add_argument("--pool", required=True)
+    p.add_argument("--provider", default="claude", choices=["claude", "openai"])
+    p.add_argument("--conditions", nargs="+", default=None,
+                   help="fewshot_k1 fewshot_k3 fewshot_k5 describe closed_zero open_zero "
+                        "(default: all few-shot k values + describe)")
+    p.add_argument("--pilot", action="store_true", help="only llm.pilot test images, to measure cost")
+
+    p = sub.add_parser("memorization", help="ask the LLM whether it recognises each test photo")
+    p.add_argument("--pool", required=True)
+    p.add_argument("--provider", default="claude", choices=["claude", "openai"])
+
+    sub.add_parser("llm-cost", help="token usage and cost of all cached LLM calls")
+
+    sub.add_parser("report", help="summary tables, confusion matrices, UMAP plots")
+
+    p = sub.add_parser("compare", help="paired tests: two prediction files, or all pairs in a pool")
+    p.add_argument("files", nargs="*")
+    p.add_argument("--pool")
+
+    args = ap.parse_args(argv)
+    cfg = load_config(args.config)
+
+    if args.cmd == "loc-download":
+        from pstyle.data import loc
+        loc.download(cfg)
+    elif args.cmd == "unsplash-download":
+        from pstyle.data import unsplash
+        unsplash.download(cfg)
+    elif args.cmd == "own-import":
+        from pstyle.data import own
+        own.import_photos(cfg)
+    elif args.cmd == "preprocess":
+        from pstyle.data import preprocess
+        preprocess.run(cfg, args.force)
+    elif args.cmd == "embed":
+        from pstyle.features import embed
+        embed.run(cfg, args.backbone, args.gray, args.batch_size, args.force)
+    elif args.cmd == "split":
+        from pstyle.data import splits
+        splits.run(cfg)
+    elif args.cmd == "probe":
+        from pstyle.models import probe
+        probe.run(cfg, args.pool, args.backbone, args.gray)
+    elif args.cmd == "metric":
+        from pstyle.models import metric
+        metric.run(cfg, args.pool, args.backbone, args.gray)
+    elif args.cmd == "finetune":
+        from pstyle.models import finetune
+        finetune.run(cfg, args.pool, args.gray)
+    elif args.cmd == "llm":
+        from pstyle.llm import run as llm_run
+        conds = args.conditions or [f"fewshot_k{k}" for k in cfg["llm"]["few_shot_k"]] + ["describe"]
+        llm_run.run(cfg, args.pool, args.provider, conds, args.pilot)
+    elif args.cmd == "memorization":
+        from pstyle.llm import run as llm_run
+        llm_run.memorization(cfg, args.pool, args.provider)
+    elif args.cmd == "llm-cost":
+        from pstyle.llm.providers import cost_summary
+        cost_summary(cfg)
+    elif args.cmd == "report":
+        from pstyle.eval import report
+        report.run(cfg)
+    elif args.cmd == "compare":
+        from pstyle.eval import compare
+        if args.pool:
+            compare.compare_pool(cfg, args.pool)
+        elif len(args.files) == 2:
+            r = compare.compare_files(*args.files, n_boot=cfg["eval"]["bootstrap"])
+            for k, v in r.items():
+                print(f"{k:>10}: {v:.4f}" if isinstance(v, float) else f"{k:>10}: {v}")
+        else:
+            ap.error("give two prediction files, or --pool")
+
+
+if __name__ == "__main__":
+    main()
