@@ -19,8 +19,8 @@ Date of this state: 2026-12-21.
     of the above-chance accuracy, the full model is significantly better in both pools;
   - grayscale (modern −7 points, still far above chance), centre crop (no archive-mark shortcut).
 - Per-photographer subject profiles (themes) as data for the "key features" question.
-- Claude (vision LLM) experiment code ready with a hard 50 USD budget guard and cost estimates
-  (archive: pilot ≈ $6, main run ≈ $35); not run yet.
+- Claude (vision LLM) experiment code ready with a hard 50 USD budget guard; not run yet.
+  Estimates: the archive pool complete ≈ $38; the modern pool must be scaled down to fit the rest.
 - Supporting material for writing: verified bibliography (72 references), chapter outline with page
   budget, methods facts, results facts with tables and figures.
 

@@ -95,9 +95,15 @@ Percentages are top-1 accuracy on shoot-disjoint test sets unless stated otherwi
 ## Not done yet (to say in the progress report, not in Results)
 
 - Claude runs (few-shot k=1/3/5, describe-then-match, zero-shot, memorization): code and budget
-  guard ready; offline price estimate for the archive pool: pilot $5.93, main few-shot + describe
-  $28.97 (live, cached gallery), zero-shot closed + open $6.30 (batch). Modern pool estimate after
-  the pilot. Budget 50 USD total.
+  guard ready. Offline estimates (`logs/llm-estimate.log`, priors of 800 tokens per image and
+  1,000 output tokens per call, so probably pessimistic until the pilot measures real usage):
+  - archive: pilot $5.93 (its 50 images are part of the main run), main few-shot + describe
+    $28.97 (live, cached reference gallery), zero-shot closed + open $6.30 (batch), memorization
+    of the 250 LLM test images $3.15 (batch) → about $38 for the archive;
+  - modern: full main run $63.61 (3 episodes, 564 images) does not fit; fewshot_k5 + describe
+    alone $32.41. Scope of the modern run to be decided after the archive pilot (e.g. fewer test
+    images per photographer, `llm.test_per_class`).
+  - Budget 50 USD total, enforced by the code.
 - Unsplash Lite pool part, own photos.
 
 ---
