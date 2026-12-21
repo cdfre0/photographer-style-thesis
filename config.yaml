@@ -66,7 +66,7 @@ preprocess:
   max_side: 768
   jpeg_quality: 92
   crop_borders_sources: [loc]   # trim scan borders / film edges
-  inset_crop: 0.02              # extra crop on each side after border trimming
+  inset_crop: 0.04              # extra crop on each side after border trimming (number remnants)
 
 splits:
   train: 0.70

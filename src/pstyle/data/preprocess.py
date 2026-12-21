@@ -12,16 +12,29 @@ from tqdm import tqdm
 from pstyle.data.manifest import proc_path, raw_path, read_manifest
 
 
-def trim_borders(img: Image.Image, max_frac: float = 0.12, flat_std: float = 6.0) -> Image.Image:
-    """Remove flat rows/columns (scan borders, film rebate) from each edge."""
+def trim_borders(img: Image.Image, max_frac: float = 0.12, dark: int = 50, light: int = 215,
+                 extreme_frac: float = 0.8, flat_std: float = 6.0, run: int = 3) -> Image.Image:
+    """Remove scan borders, film rebate, sprocket holes and negative numbers at the edges.
+
+    A row/column counts as border if it is flat, or if at least `extreme_frac` of its pixels
+    are near-black (<= dark) or near-white (>= light): a black frame with a white handwritten
+    negative number, a white scan margin and a sprocket strip all look like that, while
+    picture content rarely does. From each edge the crop goes inward until `run` content
+    lines follow each other, at most `max_frac` of the side. Checked visually on FSA/OWI scans
+    (2026-12-21); text written on the picture itself cannot be removed this way.
+    """
     g = np.asarray(img.convert("L"), dtype=np.float32)
     h, w = g.shape
 
+    def is_border(line: np.ndarray) -> bool:
+        return line.std() < flat_std or ((line <= dark) | (line >= light)).mean() >= extreme_frac
+
     def edge(lines: np.ndarray, limit: int) -> int:
-        n = 0
-        while n < limit and lines[n].std() < flat_std:
-            n += 1
-        return n
+        flags = [is_border(lines[i]) for i in range(min(limit + run, len(lines)))]
+        for i in range(limit):
+            if not any(flags[i:i + run]):
+                return i
+        return limit
 
     top = edge(g, int(h * max_frac))
     bottom = edge(g[::-1], int(h * max_frac))
