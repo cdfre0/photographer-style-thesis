@@ -13,9 +13,15 @@ Percentages are top-1 accuracy on shoot-disjoint test sets unless stated otherwi
 - Modern (Wikimedia Commons): 7,112 images downloaded from 25 photographers, 288 near-duplicates,
   52 excluded as probably not the uploader's own photograph → 6,772 images, 4,693 shoots.
   23 seen (train/val/test 4,348 / 925 / 916), Lvova and Moroder held out (583 images).
-- Exclusion rule for Commons (52 files): the Artist field names someone else (32; 13 of them
-  in Wilfredor's category: photos he nominated, by other photographers) or the licence is
-  "Public domain" (20; mostly photographed paintings, maps, documents).
+- Exclusion rule for Commons (52 files):
+  - Artist field does not match the uploader (32): mostly other photographers (most of
+    Wilfredor's 13, whose category holds photos he nominated), plus artists of the depicted work,
+    anonymous/unknown authors (4), one empty field and one likely misspelling of the uploader's
+    own name (a false positive). 7 of MrPanyGoff's 8 are signed with his real name on < 5 % of his
+    files: also lost by the conservative rule.
+  - Licence "Public domain" (20): about 8 are reproductions (6 paintings or altarpieces, 1 map,
+    1 handwritten document); the rest are the uploaders' own photos of buildings and monuments,
+    lost by the conservative rule.
 - Unsplash Lite and own photos are not in this run (Unsplash needs a manual download).
 
 ## RQ1: trained models (H1, H1b, H1c)
@@ -28,20 +34,22 @@ Percentages are top-1 accuracy on shoot-disjoint test sets unless stated otherwi
 - Backbones: CLIP beats DINOv2 in both pools (archive +5.3 pp, p_Holm 0.012; modern +9.9 pp,
   p_Holm < 0.001). CLIP beats SigLIP on the archive (+5.4 pp, p_Holm 0.006), not on the modern
   pool (+1.7 pp, n.s.). Text-supervised encoders carry more photographer signal than the
-  self-supervised one here.
+  self-supervised one here — true for CLIP in both pools and for SigLIP on the modern pool
+  (SigLIP vs DINOv2 +8.2 pp, p_Holm < 0.001), not for SigLIP on the archive (30.0 vs 30.1 %, n.s.).
 - Fine-tuning vs. probe: no difference on the archive (+1.3 pp, p_Holm 1.0); +4.9 pp on the
   modern pool (CI [+2.3, +7.5], p_Holm 0.0055).
 - Metric learning (SupCon head) does not beat the plain probe (archive −1.0 pp n.s.;
   modern −2.9 pp, p_Holm 0.17). Its value is the 2-D style map (UMAP figures), not accuracy.
 - H1b (grayscale): modern pool drops 7.2 pp to 54.0 % (p_Holm < 0.001) and stays 12× chance
-  → supported. Archive: no change (−0.2 pp), as expected for black-and-white negatives; not
-  informative there.
+  → supported. Archive: no difference (grayscale 35.5 vs 35.3 %, +0.2 pp, n.s.), as expected for
+  black-and-white negatives; not informative there.
 - H1c (subject control) supported in both pools: the full CLIP probe beats a probe on the
   51 subject scores alone by +12.7 pp (archive, 35.3 vs 22.6 %) and +21.9 pp (modern, 61.2 vs
   39.3 %), p_Holm < 0.001 both. Subjects alone reach 50 % (archive) and 61 % (modern) of the
   full probe's gain over chance: a large part, but not all, of "who took it" is "what is in it".
 - Per photographer, subject matter can be the whole story: Robert Flogaus-Faust (wild plants)
-  is recognised better from subject scores alone (86.4 %) than from the full embedding (84.1 %).
+  is recognised as well from subject scores alone (38 of 44 test images, 86.4 %) as from the full
+  embedding (37 of 44, 84.1 %).
   Vengolis (insects, 62 % of images) 88.4 %.
 
 ## Controls and caveats (methods validity)
@@ -57,9 +65,9 @@ Percentages are top-1 accuracy on shoot-disjoint test sets unless stated otherwi
   Confidence barely tells an unknown photographer apart: report as a limitation.
 - Calibration: ECE 0.028–0.075 (archive), 0.028–0.095 (modern); metric learning has no ECE
   (cosine score, not a probability).
-- Per-photographer accuracy depends on how varied the test shoots are. Archive: Spearman −0.59
-  between number of test shoots and accuracy (Gordon Parks 63.9 % on 2 test shoots; Arthur
-  Rothstein 20.2 % on 26). Modern: +0.33 (opposite sign; descriptive only, n = 23).
+- Number of test shoots vs per-photographer accuracy: archive Spearman −0.59 (p ≈ 0.07, n = 10;
+  Gordon Parks 63.9 % on 2 test shoots, Arthur Rothstein 20.2 % on 26); modern +0.33 (p ≈ 0.12,
+  n = 23). No consistent pattern; mention Parks's 2 test shoots as a caveat on his accuracy.
 - Modern outliers: Aciarium has all 148 training images from one shoot (33.3 %); Medium69 has
   10 training shoots, 5 test shoots (17.9 %).
 - Holm correction covers all 45 pairs per pool (10 methods), so it is conservative.
@@ -79,7 +87,7 @@ Percentages are top-1 accuracy on shoot-disjoint test sets unless stated otherwi
 | File | Use | Note |
 |---|---|---|
 | `main_results.png` | main results figure, both pools | regenerate: `scripts/results_figure.py` |
-| `examples__archive.png`, `examples__modern.png` | dataset chapter | credits in `examples__<pool>__credits.csv`; Commons photos need author + licence + link in the caption or an appendix; Ram-Man's example is GFDL 1.2: replace it or add the GFDL notice |
+| `examples__archive.png`, `examples__modern.png` | dataset chapter | credits in `examples__<pool>__credits.csv`; Commons photos need author + licence + link in the caption or an appendix; 3 of Ram-Man's 4 examples (positions 66, 68, 69) are GFDL 1.2: replace them or add the GFDL notice |
 | `confusion__probe_clip_b16__<pool>.png`, `confusion__finetune_clip__<pool>.png` | error structure | |
 | `umap__metric_clip_b16__<pool>.png` | style space map | |
 | `topics__<pool>.png` | subject profiles heatmap | CLIP zero-shot, 20 most frequent subjects |
