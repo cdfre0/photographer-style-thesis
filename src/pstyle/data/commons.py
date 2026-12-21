@@ -253,7 +253,7 @@ def not_own_photographs(cfg: dict) -> dict[str, str]:
       removed) contains the username, "own work", or one of the uploader's *author names*:
       Artist values found on >= `author_share_min` of that uploader's files (their real name
       or alias, e.g. user Jakubhal = "Jakub Hałun"). "Quality images by <user>" categories can
-      hold photos the user only nominated (seen: 14 of Wilfredor's 300).
+      hold photos the user only nominated (seen: 13 of Wilfredor's 300).
     - Licence in `exclude_licences` ("Public domain"): on Commons this mostly marks
       reproductions of old paintings, maps and documents (PD-Art, PD-old), whose look is the
       original artist's, not the photographer's. A few self-released photos are lost with them.
