@@ -38,19 +38,23 @@ def photographer_table(t: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows).sort_values(["source", "images"], ascending=[True, False])
 
 
-def example_grid(cfg: dict, t: pd.DataFrame, out, per: int = 4, cell: int = 160, seed: int = 0) -> None:
+def example_grid(cfg: dict, t: pd.DataFrame, out, per: int = 4, cell: int = 160,
+                 seed: int = 0) -> list[str]:
+    """Draw the grid; return the image ids shown, row by row (for the credits file)."""
     import matplotlib.pyplot as plt
 
     labels = sorted(t.label.unique())
     rng = np.random.default_rng(seed)
     fig, axes = plt.subplots(len(labels), per, figsize=(per * cell / 100, len(labels) * cell / 100))
     axes = np.atleast_2d(axes)
+    shown: list[str] = []
     for r, lab in enumerate(labels):
         g = t[(t.label == lab) & t.split.isin(["train", "unseen"])]
         # One photo from each of `per` different shoots, so the grid shows range, not one day.
         groups = list(g.group.unique())
         rng.shuffle(groups)
         picks = [g[g.group == grp].image_id.iloc[0] for grp in groups[:per]]
+        shown += picks
         for c in range(per):
             ax = axes[r, c]
             ax.set_xticks([]), ax.set_yticks([])
@@ -66,6 +70,17 @@ def example_grid(cfg: dict, t: pd.DataFrame, out, per: int = 4, cell: int = 160,
     fig.tight_layout(pad=0.2)
     fig.savefig(out, dpi=150)
     plt.close(fig)
+    return shown
+
+
+def credits(t: pd.DataFrame, ids: list[str]) -> pd.DataFrame:
+    """Author, licence and source page of every image in a figure, in grid order. CC BY and
+    CC BY-SA photos (Commons) must be credited where the figure is used, e.g. in its caption
+    or in an appendix: author, licence, link."""
+    rows = t.set_index("image_id").loc[ids]
+    return pd.DataFrame({"position": range(1, len(ids) + 1), "image_id": ids,
+                         "author": rows.photographer.values, "title": rows.title.values,
+                         "licence": rows.license.values, "source_page": rows.url.values})
 
 
 def run(cfg: dict) -> None:
@@ -83,7 +98,8 @@ def run(cfg: dict) -> None:
         md.append(f"## Pool `{pool}`: {len(tab)} photographers, {int(total.images)} images, "
                   f"{int(total.groups)} shoots\n\n" + _md(tab) + "\n")
         print(f"[{pool}]\n{tab.to_string(index=False)}\n")
-        example_grid(cfg, t, rep / f"examples__{pool}.png")
+        shown = example_grid(cfg, t, rep / f"examples__{pool}.png")
+        credits(t, shown).to_csv(rep / f"examples__{pool}__credits.csv", index=False)
     (rep / "dataset_summary.md").write_text("\n".join(md), encoding="utf-8")
     print(f"Reports in {rep}")
 
