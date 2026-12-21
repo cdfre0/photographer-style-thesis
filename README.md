@@ -71,7 +71,9 @@ Repeat steps 3–5 with `--pool modern`.
 
 ## Design decisions to describe in the methods chapter
 
-- **Splits by shoot.** Archive: same photographer, month and place. Unsplash: same upload day.
+- **Splits by shoot.** Archive: same photographer, year and state (months leak: trips cross
+  month boundaries and some frames lack a month). Unsplash: same upload day. Commons: same
+  capture day; files without a capture date are dropped.
   Own photos: shoot folder. Random splits would put near-identical frames in train and test.
 - **Near-duplicates** (CLIP cosine > 0.95 within a photographer) are removed before splitting.
 - **Unseen photographers** (2 per pool, never your own) test whether confidence drops on

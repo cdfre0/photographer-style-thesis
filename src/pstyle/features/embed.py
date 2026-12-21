@@ -1,11 +1,17 @@
 """Frozen image embeddings from CLIP, SigLIP (open_clip) or DINOv2 (Hugging Face).
 
 Embeddings are computed once per backbone and cached as
-    data/embeddings/<backbone>[_gray].npz   (ids, X: L2-normalised float32)
+    data/embeddings/<backbone>[_gray].npz   (ids, X: L2-normalised float32, row i = ids[i])
 Every trained model and the deduplication step read these files.
+
+A rerun is incremental: only manifest images with a preprocessed file but no row yet are
+embedded, and appended. Rows of images no longer in the manifest are kept (harmless: readers
+look rows up by id). --force recomputes every row, which is needed after a backbone change
+or `pstyle preprocess --force`.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -69,20 +75,40 @@ def load_embeddings(cfg: dict, backbone: str, grayscale: bool = False) -> dict[s
     return dict(zip(d["ids"].tolist(), d["X"]))
 
 
+def _save(out: Path, ids: list[str], X: np.ndarray) -> None:
+    """Atomic write, so an interrupted run never leaves a truncated file behind."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(f"{out.name}.{os.getpid()}.tmp")
+    with open(tmp, "wb") as fh:                      # a file handle: savez adds no suffix
+        np.savez(fh, ids=np.array(ids, dtype=str), X=X.astype(np.float32))
+    os.replace(tmp, out)
+
+
 @torch.no_grad()
 def run(cfg: dict, backbone: str, grayscale: bool = False, batch_size: int = 64,
         force: bool = False) -> Path:
+    """Embed the manifest images that have no embedding yet (all of them with force)."""
     out = emb_file(cfg, backbone, grayscale)
-    if out.exists() and not force:
-        print(f"{out} exists; use --force to recompute.")
-        return out
-    dev = device()
-    encode, preprocess = load_backbone(cfg["backbones"][backbone], dev)
     m = read_manifest(cfg)
     ids = [i for i in m.image_id if proc_path(cfg, i).exists()]
     if len(ids) < len(m):
         print(f"Skipping {len(m) - len(ids)} images without a preprocessed file.")
-    loader = DataLoader(ImageFiles([proc_path(cfg, i) for i in ids], preprocess, grayscale),
+    old_ids, old_X = [], None
+    if out.exists() and not force:
+        with np.load(out, allow_pickle=False) as d:      # closed again: Windows cannot replace
+            old_ids, old_X = d["ids"].tolist(), d["X"]   # a file that is still open
+    have = set(old_ids)
+    todo = [i for i in ids if i not in have]
+    if not todo:
+        if not old_ids:
+            raise RuntimeError("No preprocessed images to embed. Run `pstyle preprocess` first.")
+        print(f"{out}: all {len(ids)} images already embedded; use --force to recompute.")
+        return out
+    if old_ids:
+        print(f"{out}: {len(old_ids)} embeddings kept, {len(todo)} new images to embed.")
+    dev = device()
+    encode, preprocess = load_backbone(cfg["backbones"][backbone], dev)
+    loader = DataLoader(ImageFiles([proc_path(cfg, i) for i in todo], preprocess, grayscale),
                         batch_size=batch_size, num_workers=0)
     feats = []
     for x in tqdm(loader, desc=f"embed {backbone}{' gray' if grayscale else ''}", unit="batch"):
@@ -90,7 +116,12 @@ def run(cfg: dict, backbone: str, grayscale: bool = False, batch_size: int = 64,
             f = encode(x.to(dev))
         f = torch.nn.functional.normalize(f.float(), dim=-1)
         feats.append(f.cpu().numpy().astype(np.float32))
-    out.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(out, ids=np.array(ids), X=np.concatenate(feats))
-    print(f"Saved {len(ids)} embeddings to {out}")
+    X = np.concatenate(feats)
+    if old_X is not None and len(old_ids):
+        if old_X.shape[1] != X.shape[1]:
+            raise ValueError(f"{out} holds {old_X.shape[1]}-d embeddings but {backbone} gives "
+                             f"{X.shape[1]}-d ones; rerun with --force.")
+        X = np.concatenate([old_X.astype(np.float32), X])
+    _save(out, old_ids + todo, X)
+    print(f"Saved {len(old_ids) + len(todo)} embeddings to {out} ({len(todo)} new)")
     return out

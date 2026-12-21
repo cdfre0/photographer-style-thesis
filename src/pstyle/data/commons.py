@@ -36,7 +36,9 @@ Rate limits (checked 2026-12)
 Photographer selection (deterministic given cfg["seed"])
     1. Candidates: subcategories with >= min_images files (categoryinfo), minus `exclude`,
        minus names that look like bots, organisations or events. The pattern NON_PERSON
-       matches words like bot, museum, archive, project, wikimedia, or a year such as 2016.
+       matches the word "bot" ("Upload bot") or a "Bot" token at the end of a CamelCase
+       name ("XyzBot"), words like museum, archive, project, wikimedia, or a year such as
+       2016. Names that merely contain such letters ("Talbot", "Abbot", "Archivaldo") pass.
     2. Order: `include` entries first, in the given order. Then the remaining candidates,
        sorted by title and shuffled with the seed. No popularity or quality ranking is used.
        Subject diversity cannot be measured from metadata, so it is not part of the rule.
@@ -46,7 +48,8 @@ Photographer selection (deterministic given cfg["seed"])
          account name becomes the photographer, and files by anyone else are dropped;
        - >= min_jpeg_share (0.8) of the listed files are image/jpeg, so the user mostly
          uploads photographs and not SVG or PNG diagrams, maps or renders;
-       - >= min_images files are eligible (see filters);
+       - >= min_images files are eligible (see image filters: a file without a capture
+         date is not eligible, so it counts neither here nor below);
        - the eligible files have >= min_dates (3) distinct capture dates;
        - the account name is not excluded, does not look like a bot or organisation, and
          was not already selected through another of its categories.
@@ -55,15 +58,19 @@ Photographer selection (deterministic given cfg["seed"])
 
 Image filters
     image/jpeg only. Long side >= min_long_side (800 px). Aspect ratio (long/short) <=
-    max_aspect (3; wider is treated as a panorama). Must have a thumbnail URL.
+    max_aspect (3; wider is treated as a panorama). Must have a thumbnail URL. Must have a
+    capture date to the day (see below). Files without one are dropped, not grouped by
+    upload date: an undated frame would form a group of its own (its upload day) and could
+    land in test while the rest of its shoot is in train.
 
 Shoot groups and sampling
-    group = "<user>|<capture date>". The capture date is EXIF DateTimeOriginal from extmetadata
-    (YYYY-MM-DD, also when written as "YYYY:MM:DD" or inside a <time datetime=...> tag).
-    If DateTimeOriginal is missing or unparseable, the upload date is used instead. Up to
-    max_per_photographer images are drawn round-robin over the groups: the groups are put in
-    seeded random order, then one image is taken per group per pass. A photographer with
-    300+ shoot days therefore contributes at most one image per day.
+    group = "<user>|<capture date>". The capture date is DateTimeOriginal from extmetadata
+    (EXIF, or the date on the file page), read as YYYY-MM-DD: also when written as
+    "YYYY:MM:DD", inside a <time datetime=...> tag, or as "17 September 2012" /
+    "September 17, 2012" ("Taken on ..."). A year or a month alone ("2013", "2012-08") is
+    not a capture date. Up to max_per_photographer images are drawn round-robin over the
+    groups: the groups are put in seeded random order, then one image is taken per group per
+    pass. A photographer with 300+ shoot days therefore contributes at most one image per day.
 
 Files (cache_dir, default data/raw/commons; reruns make no API requests)
     subcategories.json      subcategory titles, page ids, file counts
@@ -79,6 +86,7 @@ attribution, not the images themselves.
 """
 from __future__ import annotations
 
+import datetime
 import html
 import json
 import random
@@ -124,11 +132,17 @@ DEFAULTS = {
     "cache_dir": "data/raw/commons",
 }
 
-NON_PERSON = re.compile(
-    r"(?i)(\bbot\b|bot$|\b(?:19|20)\d\d\b|museum|archiv|librar|bibliot|foundation|stiftung|"
-    r"agency|ministry|government|universit|institut|project|projekt|wiki ?loves|wikimedia|"
-    r"association|verein|society|collection|kellergassen)"
-)
+# Bots, organisations and events. Whole words or clear endings only, so that personal names
+# such as "Talbot", "Abbot" or "Archivaldo" are not caught.
+NON_PERSON = re.compile(r"""
+      (?<![^\W_])bot(?![a-z])               # the word bot: "Upload bot", "Some_bot", "bot-7"
+    | (?-i:[a-z0-9]Bot)(?![a-z])            # CamelCase Bot token at a word end: "XyzBot", "XyzBot2"
+    | \b(?:19|20)\d\d\b                     # a year: "Kellergassen 2016"
+    | archiv(?:e|es|o|os|io|i)?(?![a-z])    # Archive(s), Archivo, Archivio, Bundesarchiv
+    | museum | librar | bibliot | foundation | stiftung | agency | ministry | government
+    | universit | institut | project | projekt | wiki\s?loves | wikimedia | association
+    | verein | society | collection | kellergassen
+""", re.I | re.X)
 NAME_PATTERNS = [
     re.compile(r"(?i)^Category:(?:QI|Quality) images? (?:taken )?(?:by|from) (?:User:)?(.+)$"),
     re.compile(r"(?i)^Category:(?:User:)?(.+?)'s quality images$"),
@@ -136,6 +150,12 @@ NAME_PATTERNS = [
     re.compile(r"(?i)^Category:(?:User:)?(.+?)\s*[-/]\s*(?:Quality images|Qualitätsbilder).*$"),
 ]
 DATE_RE = re.compile(r"((?:18|19|20)\d\d)[-:./](\d\d)[-:./](\d\d)")
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august",
+          "september", "october", "november", "december"]
+_MONTH = "(" + "|".join(MONTHS) + ")"
+TEXT_DATE_RE = re.compile(rf"(?i)\b(\d{{1,2}})\s+{_MONTH}\s+((?:18|19|20)\d\d)\b"   # 17 September 2012
+                          rf"|\b{_MONTH}\s+(\d{{1,2}}),?\s+((?:18|19|20)\d\d)\b")  # September 17, 2012
+NO_DATE = "no capture date"
 TIME_TAG_RE = re.compile(r'datetime="([^"]+)"')
 
 
@@ -332,26 +352,41 @@ def looks_non_person(name: str) -> bool:
 
 
 def parse_date(s: str) -> str:
-    """YYYY-MM-DD from an EXIF-ish or HTML date string, '' if there is none."""
+    """YYYY-MM-DD from an EXIF-ish, HTML or English text date, '' if there is none."""
     if not s:
         return ""
     if m := TIME_TAG_RE.search(s):
         s = m.group(1)
-    m = DATE_RE.search(s)
-    if not m:
+    if m := DATE_RE.search(s):
+        y, mo, d = m.groups()
+    elif m := TEXT_DATE_RE.search(plain(s)):
+        d1, mon1, y1, mon2, d2, y2 = m.groups()
+        y, d = y1 or y2, f"{int(d1 or d2):02d}"
+        mo = f"{MONTHS.index((mon1 or mon2).lower()) + 1:02d}"
+    else:
         return ""
-    y, mo, d = m.groups()
-    return f"{y}-{mo}-{d}" if 1 <= int(mo) <= 12 and 1 <= int(d) <= 31 else ""
+    try:
+        return datetime.date(int(y), int(mo), int(d)).isoformat()   # rejects 2012-00-00, Feb 31
+    except ValueError:
+        return ""
 
 
 def capture_date(rec: dict) -> tuple[str, str]:
-    """(date, source): EXIF DateTimeOriginal if parseable, else the upload date."""
+    """(date, source): DateTimeOriginal if parseable, else the upload date.
+
+    The upload date is for reporting only: such files are not eligible (reject_reason).
+    """
     d = parse_date(rec.get("datetime_original", ""))
     return (d, "exif") if d else (str(rec.get("timestamp", ""))[:10], "upload")
 
 
 def shoot_group(user: str, rec: dict) -> str:
-    return f"{user}|{capture_date(rec)[0]}"
+    """<user>|<capture date>. Never the upload date: see "Image filters" above."""
+    date, source = capture_date(rec)
+    if source != "exif":
+        raise ValueError(f"{rec.get('title') or rec.get('pageid')} has no capture date, so no "
+                         "shoot group; it should have been dropped by reject_reason")
+    return f"{user}|{date}"
 
 
 def reject_reason(rec: dict, c: dict, user: str | None = None) -> str:
@@ -369,6 +404,8 @@ def reject_reason(rec: dict, c: dict, user: str | None = None) -> str:
         return "panorama"
     if not rec.get("thumburl"):
         return "no thumbnail"
+    if not parse_date(rec.get("datetime_original", "")):
+        return NO_DATE          # last, so exif_date_share can be computed among the rest
     return ""
 
 
@@ -383,6 +420,8 @@ def plain(s: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", s or ""))).strip()
 
 
+# exif_date_share: among the uploader's files that pass every other filter, the share with a
+# capture date (the others are dropped). eligible, n_dates, artist_match_share: eligible files.
 STATS_COLUMNS = ["order", "category", "category_pageid", "name", "user", "category_files",
                  "listed", "uploader_share", "jpeg_share", "eligible", "n_dates",
                  "exif_date_share", "artist_match_share", "status"]
@@ -405,12 +444,13 @@ def evaluate(cat: dict, files: list[dict], c: dict, trusted: bool = False) -> tu
     st["user"] = user
     st["uploader_share"] = round(n_user / len(files), 3)
     st["jpeg_share"] = round(sum(f["mime"] == "image/jpeg" for f in files) / len(files), 3)
-    eligible = [f for f in files if not reject_reason(f, c, user)]
+    reasons = [reject_reason(f, c, user) for f in files]
+    eligible = [f for f, r in zip(files, reasons) if not r]
+    if usable := sum(r in ("", NO_DATE) for r in reasons):
+        st["exif_date_share"] = round(len(eligible) / usable, 3)
     st["eligible"] = len(eligible)
     st["n_dates"] = len({capture_date(f)[0] for f in eligible})
     if eligible:
-        st["exif_date_share"] = round(
-            sum(capture_date(f)[1] == "exif" for f in eligible) / len(eligible), 3)
         keys = {_key(user), _key(name)}
         st["artist_match_share"] = round(
             sum(any(k in _key(plain(f["artist"])) for k in keys) for f in eligible) / len(eligible), 3)

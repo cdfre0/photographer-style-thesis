@@ -14,10 +14,13 @@ NAMES = ["Dorothea Lange", "Russell Lee", "Arthur S. Siegel", "Marion Post Wolco
 
 
 def rec(i, name, cn, ptype, year, month, state, img=None, caption="A caption"):
+    """img: the large path ("NA" = no scan); the medium and thumb paths follow it, as at LoC."""
+    large = img or f"fsa/8a00000/8a{i:05d}v.jpg"
+    medium, thumb = ("NA", "NA") if large == "NA" else (large.replace("v.jpg", "r.jpg"),
+                                                         large.replace("v.jpg", "_150px.jpg"))
     return {"cartodb_id": i, "loc_item_link": f"fsa{1997000000 + i}/PP", "call_number": cn,
-            "photograph_type": ptype, "img_large_path": img or f"fsa/8a00000/8a{i:05d}v.jpg",
-            "img_medium_path": f"fsa/8a00000/8a{i:05d}r.jpg",
-            "img_thumb_img": f"fsa/8a00000/8a{i:05d}_150px.jpg", "photographer_name": name,
+            "photograph_type": ptype, "img_large_path": large, "img_medium_path": medium,
+            "img_thumb_img": thumb, "photographer_name": name,
             "country": "United States", "state": state, "county": "", "city": "",
             "longitude": -90.5, "latitude": 36.1, "vanderbilt_level1": "", "vanderbilt_level2": "",
             "vanderbilt_level3": "", "year": year, "month": month, "caption": caption}
@@ -25,13 +28,13 @@ def rec(i, name, cn, ptype, year, month, state, img=None, caption="A caption"):
 
 def fake_db():
     rows, i = [], 0
-    # Russell Lee: 35 mm, 6 months x 4 strips x 5 frames.
+    # Russell Lee: 35 mm, 6 trips (years 1936-1941) x 4 strips x 5 frames.
     for g in range(6):
         for strip in range(4):
             cn = f"LC-USF33-{11000 + g * 10 + strip:06d}"
             for f in range(1, 6):
                 i += 1
-                rows.append(rec(i, "Russell Lee", cn, f"M{f}", 1938.0, float(g + 1), "Missouri"))
+                rows.append(rec(i, "Russell Lee", cn, f"M{f}", 1936.0 + g, float(g + 1), "Missouri"))
     i += 1
     rows.append(rec(i, "Russell Lee", "LC-USF33-019999", "M1", 1939, 1, "Texas", img="NA"))
     i += 1
@@ -119,22 +122,33 @@ def test_match_name():
 def test_groups_from_call_numbers():
     who = "lee, russell"
     assert pg.trip_group(who, {"year": "1938", "month": "8", "state": "Missouri",
-                               "call_number": "LC-USF33-011600"}) == "lee, russell|1938-08|Missouri"
-    assert pg.trip_group(who, {"year": "1938", "month": "", "state": ""}) == "lee, russell|1938-??|?"
+                               "call_number": "LC-USF33-011600"}) == "lee, russell|1938|Missouri"
+    assert pg.trip_group(who, {"year": "1938.0", "month": "", "state": ""}) == "lee, russell|1938|?"
     assert pg.trip_group(who, {"year": "", "call_number": "LC-USF34-012345-D"}) \
         == "lee, russell|cn:LC-USF34:123"
+    # One trip: a frame without a month and frames from two months share a group...
+    trip = [{"year": "1939", "month": m, "state": "Oregon"} for m in ("", "7", "8")]
+    assert {pg.trip_group(who, r) for r in trip} == {"lee, russell|1939|Oregon"}
+    # ...but another state or another year is another group.
+    assert pg.trip_group(who, {"year": "1939", "month": "8", "state": "Idaho"}) \
+        == "lee, russell|1939|Idaho"
+    assert pg.trip_group(who, {"year": "1940", "month": "8", "state": "Oregon"}) \
+        == "lee, russell|1940|Oregon"
+    assert pg.year_month({"year": "1939.0", "month": "8.0"}) == "1939-08"   # manifest date
     assert pg._cn_block("LC-USW3-031780") == "cn:LC-USW3:317"
     assert pg._cn_block("LC-USF33-T01-000129") == "cn:LC-USF33-T01:1"
 
     # A 35 mm strip (one call number, frames M1..M5) never straddles two groups.
-    rows = [rec(i, "Russell Lee", "LC-USF33-011609", f"M{i}", 1938, m, "Missouri")
-            for i, m in zip(range(1, 6), [8, 8, "", 8, 8])]
-    rows.append(rec(6, "Russell Lee", "LC-USF34-030000-D", "D", 1938, "", "Missouri"))
+    # Frame M3 has no state, M4 no year (-> call-number block): both join the strip's group.
+    rows = [rec(i, "Russell Lee", "LC-USF33-011609", f"M{i}", y, 8, st)
+            for i, y, st in zip(range(1, 6), [1938, 1938, 1938, "", 1938],
+                                ["Missouri", "Missouri", "", "Missouri", "Missouri"])]
+    rows.append(rec(6, "Russell Lee", "LC-USF34-030000-D", "D", "", "", "Missouri"))
     df = pd.DataFrame([{k: pg._str(v) for k, v in r.items()} for r in rows])
     items = pg.candidates(df, {who: "Russell Lee"}, "large")[who]
     groups = {it["call_number"] + it["photograph_type"]: it["_group"] for it in items}
-    assert {g for k, g in groups.items() if k.startswith("LC-USF33")} == {"lee, russell|1938-08|Missouri"}
-    assert groups["LC-USF34-030000-DD"] == "lee, russell|1938-??|Missouri"   # not a strip
+    assert {g for k, g in groups.items() if k.startswith("LC-USF33")} == {"lee, russell|1938|Missouri"}
+    assert groups["LC-USF34-030000-DD"] == "lee, russell|cn:LC-USF34:300"   # not a strip
 
 
 # ---------------------------------------------------------------- sampling
@@ -170,6 +184,8 @@ def test_download_writes_manifest_and_resumes(cfg, monkeypatch):
     assert "own_1" in set(m.image_id)
     loc = m[m.source == "loc"]
     assert len(dl.urls) == 40 and len(dl.failed) == 1 and len(loc) == 39
+    assert all(u.endswith("r.jpg") for u in dl.urls)               # medium is the default
+    assert loc.path.str.endswith("_medium.jpg").all()
     assert loc.image_id.str.match(r"^loc_fsa\d+$").all() and loc.image_id.is_unique
     assert set(loc.label) == {"loc:lange, dorothea", "loc:lee, russell"}
     assert all(resolve(cfg, p).exists() for p in loc.path)
@@ -177,13 +193,13 @@ def test_download_writes_manifest_and_resumes(cfg, monkeypatch):
     assert loc.url.str.startswith("https://www.loc.gov/pictures/item/fsa").all()
     assert loc.title.str.len().max() == 300
     lee = loc[loc.photographer == "lee, russell"]
-    assert lee.group.nunique() == 6                               # 20 images spread over 6 months
-    assert lee.group.str.match(r"^lee, russell\|1938-0\d\|Missouri$").all()
+    assert lee.group.nunique() == 6                               # 20 images spread over 6 trips
+    assert lee.group.str.match(r"^lee, russell\|19(3[6-9]|4[01])\|Missouri$").all()
     assert loc[loc.photographer == "lange, dorothea"].date.isin(["1939-03", "1939-04", "1939-05"]).all()
     assert not any(u.endswith("/NA") for u in dl.urls)            # no scan -> not requested
     assert len(set(dl.urls)) == len(dl.urls)
     raw = pd.DataFrame([{k: pg._str(v) for k, v in r.items()} for r in fake_db()])
-    pool = pg.candidates(raw, {"lee, russell": "Russell Lee"}, "large")["lee, russell"]
+    pool = pg.candidates(raw, {"lee, russell": "Russell Lee"}, pg.DEFAULT_VARIANT)["lee, russell"]
     assert (raw.photographer_name == "Russell Lee").sum() == 122
     assert len(pool) == 120 and len({i["_img"] for i in pool}) == 120   # NA and repeat dropped
     assert sum(q.count("OFFSET") for q in api.queries) >= 6       # paged (page size 7)
@@ -223,3 +239,36 @@ def test_unknown_photographer_fails_before_downloading(cfg, monkeypatch):
     with pytest.raises(LookupError):
         pg.download(cfg)
     assert dl.urls == []
+
+
+def test_variants_never_share_a_file(cfg, monkeypatch):
+    """A large file from an earlier run is not reused by a medium run, and vice versa."""
+    it = {"_name": "lee, russell", "_iid": "fsa2000052143"}
+    dests = {v: pg.image_dest(cfg, it, v) for v in pg.VARIANTS}
+    assert len(set(dests.values())) == len(pg.VARIANTS)
+    assert dests["large"].name == "fsa2000052143.jpg"                 # name used by earlier runs
+    assert dests["medium"].name == "fsa2000052143_medium.jpg"
+
+    raw = pd.DataFrame([{k: pg._str(v) for k, v in r.items()} for r in fake_db()])
+    df, mapping = raw, {"lange, dorothea": "Dorothea Lange", "lee, russell": "Russell Lee"}
+    monkeypatch.setattr(pg, "load_metadata", lambda s, cfg: (df, mapping))
+    # Every candidate already on disk as a large file.
+    for items in pg.candidates(df, mapping, "large").values():
+        for x in items:
+            d = pg.image_dest(cfg, x, "large")
+            d.parent.mkdir(parents=True, exist_ok=True)
+            d.write_bytes(b"\xff\xd8 large")
+    dl = FakeDownloads()
+    monkeypatch.setattr(pg, "download_file", dl)
+    pg.download(cfg)                                                  # default variant: medium
+    assert len(dl.urls) == 40 and all(u.endswith("r.jpg") for u in dl.urls)
+    m = pd.read_csv(path(cfg, "manifest"), dtype=str, keep_default_na=False)
+    assert len(m) == 40 and m.path.str.endswith("_medium.jpg").all()
+
+    cfg["loc"]["image_variant"] = "large"                             # back to large: all on disk
+    dl2 = FakeDownloads()
+    monkeypatch.setattr(pg, "download_file", dl2)
+    pg.download(cfg)
+    assert dl2.urls == []
+    m = pd.read_csv(path(cfg, "manifest"), dtype=str, keep_default_na=False)
+    assert len(m) == 40 and not m.path.str.contains("_medium").any()

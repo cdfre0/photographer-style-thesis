@@ -32,15 +32,24 @@ def read_photos_table(dataset_dir) -> pd.DataFrame:
 
 
 def select(df: pd.DataFrame, cfg: dict) -> pd.DataFrame:
+    """The photos to download: up to max_per_photographer random photos from each of the
+    max_photographers most prolific photographers with >= min_photos photos.
+
+    Deterministic for a given cfg["seed"]. All columns are kept; rows are ordered by
+    photographer. (groupby().apply() would drop the grouping column under pandas >= 3,
+    so the sample is a seeded shuffle followed by groupby().head().)
+    """
     u = cfg["unsplash"]
+    df = df[df.photographer_username.str.strip() != ""]          # no username -> no label
     counts = df.photographer_username.value_counts()
     keep = counts[counts >= u["min_photos"]].head(u["max_photographers"]).index
     print(f"{(counts >= u['min_photos']).sum()} photographers have >= {u['min_photos']} photos; "
           f"keeping {len(keep)}.")
     df = df[df.photographer_username.isin(keep)]
-    return (df.groupby("photographer_username", group_keys=False)
-              .apply(lambda g: g.sample(min(len(g), u["max_per_photographer"]),
-                                        random_state=cfg["seed"])))
+    picked = (df.sample(frac=1, random_state=cfg["seed"])
+                .groupby("photographer_username", sort=False)
+                .head(u["max_per_photographer"]))
+    return picked.sort_values("photographer_username", kind="stable")
 
 
 def download(cfg: dict) -> None:

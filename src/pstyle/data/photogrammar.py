@@ -15,19 +15,26 @@ Columns used
     year, month, state, county, city, caption
 
 Image variants (cfg["loc"]["image_variant"])
-    large   ".../8a23471v.jpg"   1024 px long side, ~0.2-0.35 MB   (default)
-    medium  ".../8a23471r.jpg"    640 px long side, ~0.07 MB
+    medium  ".../8a23471r.jpg"    640 px long side, ~40-180 KB, 0.2-0.9 s a file   (default)
+    large   ".../8a23471v.jpg"   1024 px long side, ~0.2-0.35 MB. Files that LoC has not
+            cached trickle at ~4 KB/s (one 268 KB file took > 60 s), so a full run is too slow.
     thumb   ".../8a23471_150px.jpg"
+    Each variant is saved under its own file name (see image_dest), so files of another
+    variant already on disk are never reused, and a run never mixes two resolutions.
 
 Group (shoot) rule
-    group = "<photographer>|<YYYY-MM>|<state>": one photographer, one state, one month.
+    group = "<photographer>|<YYYY>|<state>": one photographer, one state, one year.
     35 mm negatives are filed as strips of up to five frames sharing a call number
     (LC-USF33-011600 + photograph_type M1..M5). A strip is too small to be a shoot: the
     strips filed next to it are usually the same afternoon, so a split by strip would leak.
-    The month in a state stands in for the assignment, and every frame of a strip gets the
+    The year in a state stands in for the assignment, and every frame of a strip gets the
     strip's most common group, so a strip never straddles two groups.
-    Missing month -> "YYYY-??"; missing state -> "?"; missing year -> "cn:<series>:<number // 100>"
-    (negatives were numbered in filing order, so 100 consecutive numbers ~ one shoot).
+    Why not the month: trips cross month boundaries, and frames without a month
+    ("1939-??|Oregon") can be from the same trip as dated ones ("1939-08|Oregon"), so
+    month groups let one trip land in two splits. A year in a state is coarse; it can still
+    cut a trip that crosses New Year or a state line.
+    Missing state -> "?"; missing year -> "cn:<series>:<number // 100>" (negatives were
+    numbered in filing order, so 100 consecutive numbers ~ one shoot).
 
 Sampling
     Up to max_per_photographer per photographer, deterministic for a given cfg["seed"]:
@@ -44,7 +51,7 @@ Config keys (cfg["loc"])
     max_per_photographer
     download_delay_s      seconds between image requests (floor 0.5; LoC allows ~150/min)
     request_delay_s       seconds between SQL pages (optional, default 1)
-    image_variant         large | medium | thumb (optional, default large)
+    image_variant         medium | large | thumb (optional, default medium)
     metadata_cache        optional, default data/raw/photogrammar/metadata.csv
     manifest_every        optional, write the manifest after this many new images (default 100)
 """
@@ -71,6 +78,7 @@ IMAGE_BASE = "https://tile.loc.gov/storage-services/service/pnp/"
 ITEM_URL = "https://www.loc.gov/pictures/item/{}/"
 DEFAULT_CACHE = "data/raw/photogrammar/metadata.csv"
 VARIANTS = {"large": "img_large_path", "medium": "img_medium_path", "thumb": "img_thumb_img"}
+DEFAULT_VARIANT = "medium"    # "large" is too slow for files LoC has not cached (module docstring)
 FIELDS = ["cartodb_id", "loc_item_link", "call_number", "photograph_type", "img_large_path",
           "img_medium_path", "img_thumb_img", "photographer_name", "country", "state", "county",
           "city", "longitude", "latitude", "vanderbilt_level1", "vanderbilt_level2",
@@ -207,12 +215,10 @@ def year_month(r: dict) -> str:
 
 
 def trip_group(photographer: str, r: dict) -> str:
-    """Shoot proxy before strip harmonisation; see the module docstring."""
+    """Shoot proxy before strip harmonisation: photographer|year|state (module docstring)."""
     if not r.get("year"):
         return f"{photographer}|{_cn_block(r.get('call_number', ''))}"
-    ym = year_month(r)
-    ym = ym if len(ym) == 7 else f"{ym}-??"
-    return f"{photographer}|{ym}|{r.get('state') or '?'}"
+    return f"{photographer}|{int(float(r['year'])):04d}|{r.get('state') or '?'}"
 
 
 def _harmonise_strips(items: list[dict]) -> None:
@@ -285,6 +291,11 @@ def _slug(name: str) -> str:
 
 
 def image_dest(cfg: dict, it: dict, variant: str) -> Path:
+    """<raw_images>/loc/<photographer>/<item id><suffix>.jpg, one file name per variant.
+
+    large keeps the bare name of earlier runs ("fsa2000052143.jpg"); the others get
+    "_medium" / "_thumb". A large file on disk therefore never counts as a medium image.
+    """
     suffix = "" if variant == "large" else f"_{variant}"
     return path(cfg, "raw_images") / "loc" / _slug(it["_name"]) / f"{it['_iid']}{suffix}.jpg"
 
@@ -317,7 +328,7 @@ class _Throttle:
 
 def download(cfg: dict) -> None:
     lc = cfg["loc"]
-    variant = lc.get("image_variant", "large")
+    variant = lc.get("image_variant", DEFAULT_VARIANT)
     if variant not in VARIANTS:
         raise ValueError(f"image_variant must be one of {list(VARIANTS)}, not {variant!r}")
     s = session()

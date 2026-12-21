@@ -129,6 +129,8 @@ def world():
         "Category:Quality images by Hank": photos("Hank", 10, d5)
         + photos("Hank", 15, d5, w=9000, h=2000) + photos("Hank", 15, d5, w=700, h=500),
         "Category:Quality Images by User:Alice": photos("Alice", 30, d5),  # second Alice category
+        "Category:Quality images by Kim": photos("Kim", 15, d5)            # mostly undated:
+        + photos("Kim", 25, [6, 7, 8, 9], exif=False),                     # 15 eligible files
     }
 
 
@@ -155,15 +157,24 @@ def test_capture_date_and_group():
     assert commons.capture_date(rec) == ("2019-05-04", "exif")
     rec["datetime_original"] = '<time class="dtstart" datetime="2018-07-01">1 July 2018</time>'
     assert commons.capture_date(rec) == ("2018-07-01", "exif")
-    for missing in ("", "unknown date", "0000:00:00 00:00:00", "2019"):
+    for text in ("Taken on\xa017 September 2012, 15:40:38", "September 17, 2012",
+                 '17 September 2012, 15:40 (according to <span lang="en">Exif data</span>)'):
+        rec["datetime_original"] = text
+        assert commons.capture_date(rec) == ("2012-09-17", "exif")
+    assert commons.shoot_group("Alice", rec) == "Alice|2012-09-17"
+    for missing in ("", "unknown date", "0000:00:00 00:00:00", "2019", "2012-08", "31 February 2012",
+                    'Summer 2013<div style="display: none;">date QS:P,+2013-00-00T00:00:00Z/9</div>'):
         rec["datetime_original"] = missing
         assert commons.capture_date(rec) == ("2021-06-30", "upload")
-    assert commons.shoot_group("Alice", rec) == "Alice|2021-06-30"
+        # No group from the upload date: such a file would be a one-file "shoot" of its own.
+        with pytest.raises(ValueError, match="no capture date"):
+            commons.shoot_group("Alice", rec)
 
 
 def test_panorama_size_and_mime_filters():
     c = commons.settings({})
-    ok = {"user": "A", "mime": "image/jpeg", "width": 4000, "height": 3000, "thumburl": "t"}
+    ok = {"user": "A", "mime": "image/jpeg", "width": 4000, "height": 3000, "thumburl": "t",
+          "datetime_original": "2020:01:02 10:00:00", "timestamp": "2021-01-01T00:00:00Z"}
     assert commons.reject_reason(ok, c, "A") == ""
     assert commons.reject_reason({**ok, "width": 9000, "height": 2000}, c) == "panorama"
     assert commons.reject_reason({**ok, "width": 1000, "height": 3000}, c) == ""   # 3:1 is allowed
@@ -174,6 +185,9 @@ def test_panorama_size_and_mime_filters():
     assert commons.reject_reason({**ok, "mime": "image/svg+xml"}, c) == "not jpeg"
     assert commons.reject_reason(ok, c, "B") == "other uploader"
     assert commons.reject_reason({**ok, "thumburl": ""}, c) == "no thumbnail"
+    assert commons.reject_reason({**ok, "datetime_original": ""}, c) == "no capture date"
+    assert commons.reject_reason({**ok, "datetime_original": "2020"}, c) == "no capture date"
+    assert commons.reject_reason({**ok, "datetime_original": "", "mime": "image/png"}, c) == "not jpeg"
 
 
 def test_category_names_and_non_person_rule():
@@ -187,8 +201,14 @@ def test_category_names_and_non_person_rule():
     assert n("Category:User:Böhringer - Quality images Gallery") == "Böhringer"
     assert commons.looks_non_person("Kellergassen Niederösterreich 2016")
     assert commons.looks_non_person("SomeBot") and commons.looks_non_person("Upload bot")
-    for person in ("Mike1979 Russia", "Livioandronico2013", "Archaeodontosaurus", "Moroder"):
-        assert not commons.looks_non_person(person)
+    for org in ("XyzBot", "XyzBot2", "Some_bot", "bot", "CommonsDelinker bot", "Bundesarchiv",
+                "Stadtarchiv Wien", "Archives nationales", "Archivo General", "Landesmuseum",
+                "Wiki Loves Monuments", "Smithsonian Institution"):
+        assert commons.looks_non_person(org), org
+    for person in ("Mike1979 Russia", "Livioandronico2013", "Archaeodontosaurus", "Moroder",
+                   "Talbot", "Jean Talbot", "Talbot1979", "Abbot", "Abbott", "Archivaldo",
+                   "Bothmer", "Botaurus"):
+        assert not commons.looks_non_person(person), person
 
 
 def test_round_robin_spreads_over_groups_and_is_deterministic():
@@ -202,6 +222,27 @@ def test_round_robin_spreads_over_groups_and_is_deterministic():
     assert [r["pageid"] for r in a] == [r["pageid"] for r in commons.sample_round_robin(recs, "u", 20, 42)]
     assert [r["pageid"] for r in a] != [r["pageid"] for r in commons.sample_round_robin(recs, "u", 20, 7)]
     assert len(commons.sample_round_robin(recs[:3], "u", 20, 42)) == 3
+
+
+def test_files_without_capture_date_are_not_eligible(cfg):
+    c = commons.settings(cfg)                                     # min_images 20, min_dates 3
+    dated = [commons.file_record(p) for p in photos("Lena", 24, [1, 2, 3])]
+    undated = [commons.file_record(p) for p in photos("Lena", 16, [4, 5, 6, 7], exif=False)]
+    cat = {"title": "Category:Quality images by Lena", "pageid": 1, "files": 40}
+    st, eligible = commons.evaluate(cat, dated + undated, c)
+    assert st["status"] == "selected"
+    assert (st["eligible"], st["n_dates"], st["exif_date_share"]) == (24, 3, 0.6)
+    assert {r["pageid"] for r in eligible} == {r["pageid"] for r in dated}
+    picked = commons.sample_round_robin(eligible, "Lena", 100, cfg["seed"])
+    assert {commons.shoot_group("Lena", r) for r in picked} \
+        == {"Lena|2020-03-01", "Lena|2020-03-02", "Lena|2020-03-03"}   # no upload-day groups
+    # The rule counts eligible files only: 15 dated files are too few, and 4 upload days do
+    # not make up for 1 capture date.
+    st, _ = commons.evaluate(cat, dated[:15] + undated, c)
+    assert (st["eligible"], st["status"]) == (15, "eligible < 20")
+    one_day = [commons.file_record(p) for p in photos("Lena", 24, [1])]
+    st, _ = commons.evaluate(cat, one_day + undated, c)
+    assert (st["n_dates"], st["status"]) == (1, "capture dates < 3")
 
 
 # ---------------------------------------------------------------- selection
@@ -225,6 +266,9 @@ def test_selection_rule(cfg, monkeypatch):
     assert status["Quality images by Dave"].startswith("capture dates")
     assert status["Quality images by Erin"].startswith("uploader share")
     assert status["Quality images by Hank"].startswith("eligible")
+    assert status["Quality images by Kim"] == "eligible < 20"       # undated files do not count
+    kim = cand.set_index("user").loc["Kim"]
+    assert (kim.listed, kim.eligible, kim.n_dates, kim.exif_date_share) == (40, 15, 5, 0.375)
     alice = [s for k, s in status.items() if "Alice" in k]
     assert sorted(alice) == ["duplicate user (another category already selected)", "selected"]
     sel = pd.read_csv(path(cfg, "manifest").parent / "raw/commons/selected.csv")
