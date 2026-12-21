@@ -23,6 +23,14 @@ hypothesis per research question:
   - H1: a linear probe on CLIP/SigLIP/DINOv2 embeddings beats chance and the majority class by a
     significant margin (McNemar / bootstrap CI) on shoot-disjoint test sets [1, 16, 19].
   - H1b: accuracy drops but stays above chance on grayscale images (style is not only colour).
+    Only informative for the modern pool: the archive is black-and-white already.
+  - H1c (added 2026-12-21, before its result was computed): the full embedding beats a probe on
+    subject scores alone (51 fixed CLIP subjects), i.e. photographers are recognised by more than
+    what they photograph. Motivated by the Commons contact sheet (several uploaders specialise in
+    one subject). Concept-bottleneck idea: Koh et al. 2020; Yang et al. 2023 (LaBo) — add to
+    bibliography if used.
+  - Controls reported with H1, not hypotheses: shoot-disjoint vs random split (leakage size);
+    central 70% crop (archive marks at the edges).
 - **RQ2** How does a vision-LLM (Claude) compare with the trained models on the same candidate sets?
   - H2: few-shot Claude is less accurate than the best trained model on the same 8-way episodes [30].
   - H2b: Claude is more accurate on the famous archive pool than on the modern pool, and on photos
@@ -30,6 +38,8 @@ hypothesis per research question:
 - **RQ3** Do the LLM's style descriptions capture what distinguishes a photographer?
   - H3: classifying from the LLM's own written descriptions (describe-then-match) beats chance [32];
     the descriptions name traits that photo historians attribute to the same photographers [64, 67].
+  - Supporting data for "key features and themes": per-photographer subject profiles
+    (`results/reports/topics__<pool>.csv/png`: share of images per subject, entropy = how varied).
 
 ## 1 Introduction (4 pp)
 - 1.1 Motivation (1.25 pp): style as an object of study and why compute it [63, 64, 70]; MLLMs claim to
@@ -80,12 +90,13 @@ hypothesis per research question:
 ## 4 Results (14 pp)
 - 4.1 Dataset statistics (table, examples figure).
 - 4.2 Trained models per pool and backbone (main table, confusion matrices, UMAP of the style space).
-- 4.3 Robustness: grayscale, unseen photographers.
+- 4.3 Robustness and controls: grayscale, centre crop, random vs shoot-disjoint split, subject-only
+  probe (H1c), per-photographer accuracy vs number of test shoots, unseen photographers (open set).
 - 4.4 LLM results and fair comparison on the same episodes; cost table.
 - 4.5 Memorization analysis.
 - 4.6 Style descriptions (RQ3): examples, describe-then-match accuracy.
 - 4.7 Interpretation, comparison with [1, 30, 37], limitations.
-- 4.8 Verification of hypotheses H1–H3 (table: hypothesis, test, result, verdict).
+- 4.8 Verification of hypotheses H1–H3 incl. H1b/H1c/H2b (table: hypothesis, test, result, verdict).
 
 ## 5 Conclusion (3 pp)
 - Main achievements; answer to the aim; practical applications (archives, photo editors); future work
