@@ -240,6 +240,45 @@ def imageinfo_params(c: dict) -> dict:
 
 # ---------------------------------------------------------------- cache
 
+def _plain(html_text: str) -> str:
+    import html
+    return html.unescape(re.sub(r"<[^>]+>", " ", html_text or "")).strip()
+
+
+def not_own_photographs(cfg: dict) -> dict[str, str]:
+    """image_id -> reason, for downloaded files that are probably not the uploader's own
+    photograph. Applied when splitting (the files stay on disk and in the manifest).
+
+    - Artist field names someone else. A file is the uploader's own if its Artist (HTML
+      removed) contains the username, "own work", or one of the uploader's *author names*:
+      Artist values found on >= `author_share_min` of that uploader's files (their real name
+      or alias, e.g. user Jakubhal = "Jakub Hałun"). "Quality images by <user>" categories can
+      hold photos the user only nominated (seen: 14 of Wilfredor's 300).
+    - Licence in `exclude_licences` ("Public domain"): on Commons this mostly marks
+      reproductions of old paintings, maps and documents (PD-Art, PD-old), whose look is the
+      original artist's, not the photographer's. A few self-released photos are lost with them.
+    """
+    c = cfg.get("commons") or {}
+    f = resolve(cfg, c.get("cache_dir", "data/raw/commons")) / "images.csv"
+    if not f.exists():
+        return {}
+    t = pd.read_csv(f, dtype=str, keep_default_na=False)
+    t["artist_txt"] = t.artist.map(_plain)
+    share_min = float(c.get("author_share_min", 0.05))
+    bad_lic = set(c.get("exclude_licences", ["Public domain"]))
+    out: dict[str, str] = {}
+    for user, g in t.groupby("photographer"):
+        shares = g.artist_txt.value_counts(normalize=True)
+        names = [a.lower() for a, s in shares.items() if a and s >= share_min]
+        keys = [user.lower(), user.replace("_", " ").lower(), "own work", *names]
+        for iid, art, lic in zip(g.image_id, g.artist_txt.str.lower(), g.license):
+            if lic in bad_lic:
+                out[iid] = f"licence '{lic}': likely a reproduction or scan, not a photograph"
+            elif not any(k in art for k in keys):
+                out[iid] = f"Artist field names someone else ({art[:60] or 'empty'})"
+    return out
+
+
 def cache_dir(cfg: dict, c: dict) -> Path:
     d = resolve(cfg, c["cache_dir"])
     d.mkdir(parents=True, exist_ok=True)

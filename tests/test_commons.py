@@ -400,3 +400,26 @@ def test_failed_downloads_are_skipped_and_retried_on_rerun(cfg, monkeypatch):
     use(monkeypatch, FakeSession(world()))
     commons.download(cfg)
     assert len(pd.read_csv(path(cfg, "manifest"), dtype=str, keep_default_na=False)) == 30
+
+
+def test_not_own_photographs(tmp_path):
+    """Other people's photos in a user's QI category and public-domain reproductions are flagged;
+    the user's real name and 'own work' count as their own."""
+    import pandas as pd
+    from pstyle.data.commons import not_own_photographs
+    rows = ([("Jakubhal", "Jakub Ha\u0142un", "CC BY-SA 4.0")] * 38   # 1 foreign file = 2.5%
+            + [("Jakubhal", "Photo: Jakub Ha\u0142un ; Graffiti: Pieksa", "CC BY-SA 4.0"),
+               ("Jakubhal", "<a href='x'>Someone Else</a>", "CC BY-SA 4.0"),
+               ("Wilfredor", "<span>Own work</span>", "CC BY-SA 4.0"),
+               ("Wilfredor", "Wilfredor", "CC0"),
+               ("Wilfredor", "Wilfredor", "Public domain")])
+    t = pd.DataFrame([{"image_id": f"com_{i}", "photographer": u, "artist": a, "license": l}
+                      for i, (u, a, l) in enumerate(rows)])
+    d = tmp_path / "commons"
+    d.mkdir()
+    t.to_csv(d / "images.csv", index=False)
+    cfg = {"_root": str(tmp_path), "commons": {"cache_dir": "commons", "author_share_min": 0.05,
+                                               "exclude_licences": ["Public domain"]}}
+    out = not_own_photographs(cfg)
+    assert set(out) == {"com_39", "com_42"}
+    assert "someone else" in out["com_39"] and "licence" in out["com_42"]

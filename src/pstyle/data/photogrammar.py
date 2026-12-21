@@ -302,6 +302,10 @@ def image_dest(cfg: dict, it: dict, variant: str) -> Path:
     return path(cfg, "raw_images") / "loc" / _slug(it["_name"]) / f"{it['_iid']}{suffix}.jpg"
 
 
+# Rights statement of the FSA/OWI Black-and-White Negatives collection (Library of Congress).
+LOC_RIGHTS = "No known restrictions on publication (LoC FSA/OWI)"
+
+
 def manifest_row(cfg: dict, it: dict, dest: Path) -> dict:
     return {
         "image_id": f"loc_{it['_iid']}",
@@ -313,6 +317,7 @@ def manifest_row(cfg: dict, it: dict, dest: Path) -> dict:
         "url": ITEM_URL.format(it["loc_item_link"].strip("/")),
         "title": (it.get("caption") or "")[:300],
         "date": year_month(it),
+        "license": LOC_RIGHTS,
     }
 
 

@@ -55,6 +55,9 @@ commons:
   max_listed: 1000          # bigger categories: seeded random sample
   exclude: []
   include: []
+  # Applied when splitting (pstyle.data.commons.not_own_photographs):
+  author_share_min: 0.05       # Artist values on >= 5% of a user's files count as their own name
+  exclude_licences: ["Public domain"]   # mostly reproductions of old artworks and scans
 
 own:
   # Layout: data/raw/own/<photographer name>/<shoot folder>/*.jpg

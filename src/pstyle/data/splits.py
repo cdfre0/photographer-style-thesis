@@ -4,7 +4,8 @@ Split values
     train / val / test   seen photographers, split by group (shoot, assignment, upload day)
     unseen               photographers held out entirely, for the open-set test
     dup                  near-duplicate of another image by the same photographer
-    excluded             too few images or shoots, no embedding, or source not in a pool
+    excluded             too few images or shoots, no embedding, source not in a pool, or
+                         (Commons) probably not the uploader's own photograph
 """
 from __future__ import annotations
 
@@ -71,9 +72,15 @@ def make_splits(m: pd.DataFrame, emb: dict[str, np.ndarray], cfg: dict) -> pd.Da
     for iid in m.image_id:
         if iid not in emb:
             reason[iid] = "no embedding (download or preprocessing failed)"
+    from pstyle.data.commons import not_own_photographs
+    not_own = {i: r for i, r in not_own_photographs(cfg).items() if i in reason}
+    for iid, why in not_own.items():
+        reason[iid] = why
+    if not_own:
+        print(f"Excluded {len(not_own)} Commons files that are probably not the uploader's photograph")
 
     # 1. near-duplicates, within each photographer
-    usable = m[m.image_id.isin(emb.keys())]
+    usable = m[m.image_id.isin(emb.keys()) & ~m.image_id.isin(not_own.keys())]
     for _, g in usable.groupby("label"):
         ids = g.image_id.tolist()
         for dup, keep in find_duplicates(ids, np.stack([emb[i] for i in ids]),
