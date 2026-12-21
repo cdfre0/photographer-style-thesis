@@ -14,8 +14,8 @@ paths:
 
 # ---------------------------------------------------------------- data sources
 loc:
-  collection: fsa-owi-black-and-white-negatives
-  # Names exactly as the Library of Congress writes them ("last, first").
+  # FSA/OWI metadata from the Photogrammar SQL API, images from tile.loc.gov (pstyle/data/photogrammar.py).
+  # Names as "last, first"; matched to Photogrammar's names ignoring case and punctuation.
   photographers:
     - "lange, dorothea"
     - "evans, walker"
@@ -25,9 +25,14 @@ loc:
     - "vachon, john"
     - "wolcott, marion post"
     - "collier, john"
-  max_per_photographer: 1500
-  request_delay_s: 3.5        # loc.gov rate limits are strict; keep this >= 3
-  download_delay_s: 1.0
+    - "mydans, carl"
+    - "shahn, ben"
+    - "bubley, esther"
+    - "parks, gordon"
+  max_per_photographer: 800     # Evans has 811 scanned images, the others 1,500-22,600
+  image_variant: large          # ~1024 px, ~0.3 MB
+  request_delay_s: 1.0          # between metadata pages
+  download_delay_s: 1.0         # LoC allows 150 image requests/min and blocks for 1 h above that
 
 unsplash:
   dataset_dir: data/raw/unsplash-lite   # unzip the Unsplash Lite download here

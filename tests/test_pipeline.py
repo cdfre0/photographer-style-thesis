@@ -38,7 +38,7 @@ def synthetic(cfg, n_photographers=6, shoots=6, per_shoot=15, dim=32, seed=0):
                 v = shoot_centre + rng.normal(size=dim)
                 ids.append(iid)
                 X.append(v / np.linalg.norm(v))
-    m = pd.DataFrame(rows)[COLUMNS]
+    m = pd.DataFrame(rows).reindex(columns=COLUMNS, fill_value="")
     path(cfg, "manifest").parent.mkdir(parents=True, exist_ok=True)
     m.to_csv(path(cfg, "manifest"), index=False)
     emb = path(cfg, "embeddings")

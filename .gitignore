@@ -1,6 +1,7 @@
-data/
-results/
-checkpoints/
+/data/
+/results/
+/checkpoints/
+/logs/
 __pycache__/
 *.egg-info/
 .venv/

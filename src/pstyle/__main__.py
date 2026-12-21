@@ -11,7 +11,7 @@ def main(argv=None) -> None:
     ap.add_argument("--config", default=None, help="path to config.yaml")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("loc-download", help="download the Library of Congress FSA/OWI archive photos")
+    sub.add_parser("loc-download", help="FSA/OWI archive: Photogrammar metadata + tile.loc.gov images")
     sub.add_parser("unsplash-download", help="select and download Unsplash Lite photographers")
     sub.add_parser("own-import", help="register your own photos from data/raw/own/")
 
@@ -65,8 +65,8 @@ def main(argv=None) -> None:
     cfg = load_config(args.config)
 
     if args.cmd == "loc-download":
-        from pstyle.data import loc
-        loc.download(cfg)
+        from pstyle.data import photogrammar
+        photogrammar.download(cfg)
     elif args.cmd == "unsplash-download":
         from pstyle.data import unsplash
         unsplash.download(cfg)
