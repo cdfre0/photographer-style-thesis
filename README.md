@@ -73,7 +73,7 @@ pstyle llm --pool archive --estimate             # price the full run with measu
 pstyle llm --pool archive                        # fewshot_k1/3/5 + describe: live is cheaper here
                                                  # (cached reference gallery; batches rarely hit the cache)
 pstyle llm --pool archive --conditions closed_zero open_zero --batch   # zero-shot: batch = 50% price
-pstyle memorization --pool archive
+pstyle memorization --pool archive --batch     # the LLM episodes' test images; --all-test for all
 
 # 5. Results
 pstyle report                  # results/reports/summary.md is the main thesis table
