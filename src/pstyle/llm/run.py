@@ -76,11 +76,11 @@ def _map_parallel(fn, items, workers: int, desc: str):
     return out
 
 
-def run(cfg: dict, pool: str, provider_name: str, conditions: list[str], pilot: bool = False,
-        batch: bool = False, estimate_only: bool = False) -> None:
+def episode_plan(cfg: dict, pool: str):
+    """The seeded episodes of a pool: (classes, [(episode, letters->label, refs, test rows)]).
+    Deterministic, so the LLM runs and the memorization check use the same test images."""
     lc = cfg["llm"]
     rng = np.random.default_rng(cfg["seed"])
-    prov = get_provider(cfg, provider_name)
     t = pool_table(cfg, pool)
     t = t[t.image_id.map(lambda i: proc_path(cfg, i).exists())]
     classes = sorted(t.label[t.split == "train"].unique())
@@ -97,6 +97,14 @@ def run(cfg: dict, pool: str, provider_name: str, conditions: list[str], pilot: 
                     _rows_for(t, [lab], "train", k_max, rng).image_id] for L, lab in letters.items()}
         tests = _rows_for(t, ep, "test", lc["test_per_class"], rng).sample(frac=1, random_state=e)
         plan.append((e, letters, refs, tests))
+    return classes, plan
+
+
+def run(cfg: dict, pool: str, provider_name: str, conditions: list[str], pilot: bool = False,
+        batch: bool = False, estimate_only: bool = False) -> None:
+    lc = cfg["llm"]
+    prov = get_provider(cfg, provider_name)
+    classes, plan = episode_plan(cfg, pool)
     if pilot:
         budget = lc["pilot"]
         trimmed = []
@@ -244,11 +252,16 @@ def _run_condition(cfg, prov, pool, cond, e, letters, refs, tests, classes, lc) 
 
 
 def memorization(cfg: dict, pool: str, provider_name: str, batch: bool = False,
-                 estimate_only: bool = False) -> None:
-    """Ask whether the model recognises each test photo; saves a flag per image."""
+                 estimate_only: bool = False, all_test: bool = False) -> None:
+    """Ask whether the model recognises each test photo; saves a flag per image.
+    By default only the test images of the LLM episodes (the ones whose LLM accuracy is split
+    into recognised / not recognised); all_test=True asks for every test image of the pool."""
     prov = get_provider(cfg, provider_name)
-    t = pool_table(cfg, pool)
-    t = t[(t.split == "test") & t.image_id.map(lambda i: proc_path(cfg, i).exists())]
+    if all_test:
+        t = pool_table(cfg, pool)
+        t = t[(t.split == "test") & t.image_id.map(lambda i: proc_path(cfg, i).exists())]
+    else:
+        t = pd.concat([p[3] for p in episode_plan(cfg, pool)[1]])
 
     def one(test):
         a, _ = prov.complete(prompts.SYSTEM, prompts.memorization(proc_path(cfg, test.image_id)),

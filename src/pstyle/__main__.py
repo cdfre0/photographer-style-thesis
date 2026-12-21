@@ -62,6 +62,8 @@ def main(argv=None) -> None:
     p.add_argument("--provider", default="claude", choices=["claude", "openai"])
     p.add_argument("--batch", action="store_true", help="send uncached calls as Message Batches (50%% price)")
     p.add_argument("--estimate", action="store_true", help="only price the run; no API calls")
+    p.add_argument("--all-test", action="store_true",
+                   help="every test image of the pool, not only the LLM episodes' test images")
 
     sub.add_parser("llm-cost", help="token usage and cost of all cached LLM calls")
 
@@ -114,7 +116,8 @@ def main(argv=None) -> None:
         llm_run.run(cfg, args.pool, args.provider, conds, args.pilot, args.batch, args.estimate)
     elif args.cmd == "memorization":
         from pstyle.llm import run as llm_run
-        llm_run.memorization(cfg, args.pool, args.provider, args.batch, args.estimate)
+        llm_run.memorization(cfg, args.pool, args.provider, args.batch, args.estimate,
+                             args.all_test)
     elif args.cmd == "llm-cost":
         from pstyle.llm.providers import cost_summary
         cost_summary(cfg)
