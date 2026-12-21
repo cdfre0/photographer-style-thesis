@@ -67,6 +67,30 @@ def umap_png(space_file, out) -> None:
     plt.close(fig)
 
 
+def per_photographer(cfg: dict, tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Test accuracy per photographer and method, next to how many images and shoots that
+    photographer has in train and test. Few test shoots make a photographer's accuracy depend
+    on what those shoots show (place, event) more than on style: read it with the counts."""
+    from pstyle.data.manifest import read_manifest
+    m = read_manifest(cfg)[["image_id", "group"]]
+    rows = []
+    for stem, df in tables.items():
+        method, pool = stem.rsplit("__", 1)
+        t = df.merge(m, on="image_id", how="left")
+        for lab, g in t.groupby("label"):
+            te, un = g[g.split == "test"], g[g.split == "unseen"]
+            rows.append({"pool": pool, "method": method, "photographer": lab,
+                         "n_test": len(te), "shoots_test": te.group.nunique(),
+                         "n_unseen": len(un),
+                         "top1": correct(te).mean() if len(te) else np.nan})
+    out = pd.DataFrame(rows)
+    sp = pd.read_csv(path(cfg, "splits"), dtype=str, keep_default_na=False)
+    tr = sp[sp.split == "train"].merge(read_manifest(cfg)[["image_id", "label", "group"]],
+                                       on="image_id")
+    counts = tr.groupby("label").agg(n_train=("image_id", "size"), shoots_train=("group", "nunique"))
+    return out.merge(counts, left_on="photographer", right_index=True, how="left")
+
+
 def run(cfg: dict) -> pd.DataFrame:
     pred_dir, rep = path(cfg, "predictions"), path(cfg, "reports")
     rep.mkdir(parents=True, exist_ok=True)
@@ -105,6 +129,7 @@ def run(cfg: dict) -> pd.DataFrame:
 
     s = pd.DataFrame(summary).sort_values(["pool", "top1"], ascending=[True, False])
     s.to_csv(rep / "summary.csv", index=False)
+    per_photographer(cfg, tables).to_csv(rep / "per_photographer.csv", index=False)
     pd.concat(sources).to_csv(rep / "by_source.csv", index=False)
     if memo_rows:
         pd.concat(memo_rows).to_csv(rep / "memorization.csv", index=False)
