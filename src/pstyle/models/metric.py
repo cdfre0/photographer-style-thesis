@@ -111,5 +111,5 @@ def run(cfg: dict, pool: str, backbone: str, grayscale: bool = False) -> None:
     torch.save({"state": head.state_dict(), "classes": d.classes, "in_dim": Xtr.shape[1],
                 "dims": mc["proj_dims"]}, out)
     np.savez(path(cfg, "checkpoints") / f"{method}__{pool}_space.npz",
-             ids=d.table.image_id.values.astype(str), Z=project(head, d.X, dev),
-             label=d.table.label.values.astype(str), split=d.table.split.values.astype(str))
+             ids=d.table.image_id.to_numpy(dtype=str), Z=project(head, d.X, dev),
+             label=d.table.label.to_numpy(dtype=str), split=d.table.split.to_numpy(dtype=str))

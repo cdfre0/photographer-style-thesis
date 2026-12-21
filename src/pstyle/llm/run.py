@@ -10,6 +10,11 @@ Conditions
     describe       LLM writes style descriptions from the gallery, then classifies from text only
     closed_zero    real names, no examples (only meaningful for famous photographers)
     open_zero      "who took this?", no list (memorization-heavy; archive only)
+
+Every run is priced before it starts: a dry pass records which calls are not cached yet,
+their cost is estimated from earlier calls (or a prior), and the run refuses to start if
+it would exceed `llm.budget_usd`. With `batch=True` the missing calls go out as Message
+Batches (Claude only, 50% price) and the live pass then reads them from the cache.
 """
 from __future__ import annotations
 
@@ -26,7 +31,7 @@ from pstyle.config import path
 from pstyle.data.manifest import pool_table, proc_path
 from pstyle.eval import predictions
 from pstyle.llm import prompts
-from pstyle.llm.providers import get_provider
+from pstyle.llm.providers import BudgetExceeded, get_provider
 
 
 def display_name(label: str) -> str:
@@ -71,7 +76,8 @@ def _map_parallel(fn, items, workers: int, desc: str):
     return out
 
 
-def run(cfg: dict, pool: str, provider_name: str, conditions: list[str], pilot: bool = False) -> None:
+def run(cfg: dict, pool: str, provider_name: str, conditions: list[str], pilot: bool = False,
+        batch: bool = False, estimate_only: bool = False) -> None:
     lc = cfg["llm"]
     rng = np.random.default_rng(cfg["seed"])
     prov = get_provider(cfg, provider_name)
@@ -100,12 +106,52 @@ def run(cfg: dict, pool: str, provider_name: str, conditions: list[str], pilot: 
     n_tests = sum(len(p[3]) for p in plan)
     print(f"{provider_name} on {pool}: {len(plan)} episode(s), {n_tests} test images per condition")
 
-    for cond in conditions:
-        rows = []
-        for e, letters, refs, tests in plan:
-            rows += _run_condition(cfg, prov, pool, cond, e, letters, refs, tests, classes, lc)
+    def execute():
+        out = {}
+        for cond in conditions:
+            rows = []
+            for e, letters, refs, tests in plan:
+                rows += _run_condition(cfg, prov, pool, cond, e, letters, refs, tests, classes, lc)
+            out[cond] = rows
+        return out
+
+    guarded(prov, execute, batch, estimate_only)
+    if estimate_only:
+        return
+    for cond, rows in execute().items():
         method = f"llm_{provider_name}_{cond}{'_pilot' if pilot else ''}"
         predictions.save(cfg, method, pool, pd.DataFrame(rows))
+
+
+def guarded(prov, execute, batch: bool = False, estimate_only: bool = False) -> None:
+    """Price the calls `execute` would make, refuse if over budget, optionally batch them.
+
+    `execute` is run with the provider in dry mode (no API calls). Calls that depend on an
+    answer not cached yet (classification from descriptions) are priced as one-image calls.
+    """
+    for round_ in range(3):
+        prov.mode = "dry"
+        try:
+            execute()
+        finally:
+            prov.mode = "live"
+        misses, deps = prov.take_misses()
+        est = prov.estimate(misses, batch) + deps * prov.estimate_call(1, batch)
+        left = (prov.budget - prov.spent) if prov.budget is not None else float("inf")
+        print(f"Not cached: {len(misses)} call(s) + {deps} dependent call(s); estimated "
+              f"${est:.2f}{' (batch price)' if batch else ''}. Spent so far ${prov.spent:.2f}"
+              + (f", budget left ${left:.2f}." if prov.budget is not None else "."))
+        if estimate_only or not misses:
+            return
+        if est > left:
+            raise BudgetExceeded(
+                f"This run would cost about ${est:.2f} but only ${left:.2f} of the budget is left. "
+                "Use --pilot, fewer --conditions or a smaller llm.test_per_class.")
+        if not batch:
+            return
+        prov.run_batch(misses)
+        if not deps:
+            return
 
 
 def _row(test, pred, conf, candidates, extra) -> dict:
@@ -135,9 +181,12 @@ def _run_condition(cfg, prov, pool, cond, e, letters, refs, tests, classes, lc) 
 
     if cond == "describe":
         ans, _ = prov.complete(S, prompts.describe(refs), prompts.describe_schema(list(letters)),
-                               max_tokens=16000)
+                               max_tokens=16000, effort=lc.get("describe_effort"))
         if ans is None:
-            print(f"Episode {e}: description request refused; skipping.")
+            if prov.mode == "dry":
+                prov.pending_dependents += len(tests)
+            else:
+                print(f"Episode {e}: description request refused; skipping.")
             return []
         desc = {d["label"]: d["description"] for d in ans["descriptions"]}
         out = path(cfg, "reports") / f"descriptions__{prov.name}__{pool}__ep{e}.json"
@@ -189,7 +238,8 @@ def _run_condition(cfg, prov, pool, cond, e, letters, refs, tests, classes, lc) 
     raise ValueError(f"Unknown condition {cond}")
 
 
-def memorization(cfg: dict, pool: str, provider_name: str) -> None:
+def memorization(cfg: dict, pool: str, provider_name: str, batch: bool = False,
+                 estimate_only: bool = False) -> None:
     """Ask whether the model recognises each test photo; saves a flag per image."""
     prov = get_provider(cfg, provider_name)
     t = pool_table(cfg, pool)
@@ -201,7 +251,11 @@ def memorization(cfg: dict, pool: str, provider_name: str) -> None:
         a = a or {"recognized": False, "title": "", "photographer": "", "location": "", "year": ""}
         return {"image_id": test.image_id, "label": test.label, **a}
 
-    rows = _map_parallel(one, [r for _, r in t.iterrows()], cfg["llm"]["workers"], "memorization")
+    items = [r for _, r in t.iterrows()]
+    guarded(prov, lambda: [one(r) for r in items], batch, estimate_only)
+    if estimate_only:
+        return
+    rows = _map_parallel(one, items, cfg["llm"]["workers"], "memorization")
     out = path(cfg, "reports") / f"memorization__{provider_name}__{pool}.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     df = pd.DataFrame(rows)

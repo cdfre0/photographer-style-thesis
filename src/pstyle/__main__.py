@@ -44,10 +44,14 @@ def main(argv=None) -> None:
                    help="fewshot_k1 fewshot_k3 fewshot_k5 describe closed_zero open_zero "
                         "(default: all few-shot k values + describe)")
     p.add_argument("--pilot", action="store_true", help="only llm.pilot test images, to measure cost")
+    p.add_argument("--batch", action="store_true", help="send uncached calls as Message Batches (50%% price)")
+    p.add_argument("--estimate", action="store_true", help="only price the run; no API calls")
 
     p = sub.add_parser("memorization", help="ask the LLM whether it recognises each test photo")
     p.add_argument("--pool", required=True)
     p.add_argument("--provider", default="claude", choices=["claude", "openai"])
+    p.add_argument("--batch", action="store_true", help="send uncached calls as Message Batches (50%% price)")
+    p.add_argument("--estimate", action="store_true", help="only price the run; no API calls")
 
     sub.add_parser("llm-cost", help="token usage and cost of all cached LLM calls")
 
@@ -90,10 +94,10 @@ def main(argv=None) -> None:
     elif args.cmd == "llm":
         from pstyle.llm import run as llm_run
         conds = args.conditions or [f"fewshot_k{k}" for k in cfg["llm"]["few_shot_k"]] + ["describe"]
-        llm_run.run(cfg, args.pool, args.provider, conds, args.pilot)
+        llm_run.run(cfg, args.pool, args.provider, conds, args.pilot, args.batch, args.estimate)
     elif args.cmd == "memorization":
         from pstyle.llm import run as llm_run
-        llm_run.memorization(cfg, args.pool, args.provider)
+        llm_run.memorization(cfg, args.pool, args.provider, args.batch, args.estimate)
     elif args.cmd == "llm-cost":
         from pstyle.llm.providers import cost_summary
         cost_summary(cfg)

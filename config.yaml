@@ -98,9 +98,11 @@ llm:
   providers:
     claude:
       model: claude-opus-5-5
-      effort: medium
+      effort: low                 # classification calls; thinking cannot be turned off on Opus 5.5
     openai:
       model: null               # set to the OpenAI vision model you test, e.g. from their model list
+  budget_usd: 50                # hard limit on total LLM spend (summed over results/llm_cache)
+  describe_effort: medium       # effort for the style-description calls (RQ3)
   max_side: 768                 # images are resized before sending (controls token cost)
   episode_size: 8               # photographers per few-shot episode (A..H)
   few_shot_k: [1, 3, 5]
@@ -109,6 +111,7 @@ llm:
   workers: 4
   # USD per million tokens, used only for the cost summary. Check current prices before relying on them.
   prices:
+    # Claude prices checked 2026-12-21 (claude-api skill, cached 2026-11-03). Batch calls cost 50%.
     claude-opus-5-5: {input: 4.0, output: 20.0, cache_read: 0.2, cache_write: 5.0}
 
 eval:
