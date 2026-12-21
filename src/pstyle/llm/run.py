@@ -84,6 +84,9 @@ def run(cfg: dict, pool: str, provider_name: str, conditions: list[str], pilot: 
     t = pool_table(cfg, pool)
     t = t[t.image_id.map(lambda i: proc_path(cfg, i).exists())]
     classes = sorted(t.label[t.split == "train"].unique())
+    if len(classes) < 2:
+        raise ValueError(f"Pool {pool} has {len(classes)} photographer(s) with training images; "
+                         "need at least 2. Download, preprocess and split first.")
     episodes = make_episodes(classes, lc["episode_size"], rng)
     k_max = max(lc["few_shot_k"])
 
@@ -129,6 +132,8 @@ def guarded(prov, execute, batch: bool = False, estimate_only: bool = False) -> 
     `execute` is run with the provider in dry mode (no API calls). Calls that depend on an
     answer not cached yet (classification from descriptions) are priced as one-image calls.
     """
+    if hasattr(prov, "collect_pending") and not estimate_only:
+        prov.collect_pending()   # answers of an interrupted batch run: store and count them first
     for round_ in range(3):
         prov.mode = "dry"
         try:

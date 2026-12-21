@@ -19,6 +19,7 @@ import io
 import json
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import numpy as np
@@ -52,7 +53,8 @@ class BudgetExceeded(RuntimeError):
 
 # Image tokens are roughly width * height / 750; a 768 px image is ~520-790 tokens.
 IMG_TOKENS = 800
-PRIOR_OUTPUT_TOKENS = 1000
+PRIOR_OUTPUT_TOKENS = 1000        # classification answer incl. thinking at low effort
+PRIOR_LONG_OUTPUT_TOKENS = 8000   # calls allowed > 8000 output tokens (style descriptions)
 
 
 def _price(cfg: dict, model: str) -> dict | None:
@@ -71,6 +73,7 @@ def usage_usd(cfg: dict, usage: dict) -> float:
 
 
 def _records(cfg: dict):
+    """Every stored call: cached answers and cut-off answers (`<key>.cutoff-*.json`)."""
     for f in path(cfg, "llm_cache").rglob("*.json"):
         yield json.loads(f.read_text(encoding="utf-8"))
 
@@ -81,6 +84,17 @@ def spent_usd(cfg: dict) -> float:
 
 
 class Provider:
+    """Budget rules
+    - A budget needs a price for the model (config llm.prices); otherwise nothing could be
+      counted and the guard would be blind, so the provider refuses to start.
+    - Spend is read from the cache when the provider starts. Run one `pstyle llm` at a time:
+      two processes would each see the whole remaining budget.
+    - A live call is allowed if spent + in-flight estimates + its estimate <= budget, so one
+      call can overshoot by the difference between its real and estimated cost.
+    - Answers cut off at max_tokens are stored as `<key>.cutoff-<n>.json`: their cost counts,
+      but they are not cache hits, so the next run asks again.
+    """
+
     name = "base"
 
     def __init__(self, cfg: dict, model: str, max_side: int, **opts):
@@ -91,6 +105,9 @@ class Provider:
         self.misses: list[dict] = []
         self.pending_dependents = 0   # dry mode: calls that depend on a missing answer
         self.budget = cfg["llm"].get("budget_usd")
+        if self.budget is not None and _price(cfg, model) is None:
+            raise ValueError(f"No price for model {model!r} in llm.prices: the budget guard "
+                             "cannot count its cost. Add its prices to config.yaml.")
         self._lock = threading.Lock()
         self._spent = spent_usd(cfg)
         self._reserved = 0.0          # estimated cost of calls in flight (parallel workers)
@@ -102,19 +119,22 @@ class Provider:
                     usage_usd(cfg, u))
 
     # ------------------------------------------------------------------ cost estimates
-    def estimate_call(self, n_images: int, batch: bool = False) -> float:
-        """Measured mean cost of earlier calls with the same number of images, else a prior
-        that assumes the reference gallery is read from the prompt cache."""
+    def estimate_call(self, n_images: int, batch: bool = False, max_tokens: int = 8000) -> float:
+        """Measured mean cost of earlier calls with the same number of images and mode, else a
+        prior. Live prior: the reference gallery is read from the prompt cache. Batch prior:
+        caching in batches is best-effort, so every request is priced as a cache write."""
         m = self._measured.get((n_images, batch))
         if m:
             return float(np.mean(m))
-        p = _price(self.cfg, self.model) or {"input": 0, "output": 0, "cache_read": 0}
-        usd = ((max(0, n_images - 1) * IMG_TOKENS * p.get("cache_read", p["input"])
-                + (IMG_TOKENS + 500) * p["input"] + PRIOR_OUTPUT_TOKENS * p["output"]) / 1e6)
+        p = _price(self.cfg, self.model) or {"input": 0, "output": 0}
+        gallery_rate = p.get("cache_write", p["input"]) if batch else p.get("cache_read", p["input"])
+        out_tokens = PRIOR_LONG_OUTPUT_TOKENS if max_tokens > 8000 else PRIOR_OUTPUT_TOKENS
+        usd = ((max(0, n_images - 1) * IMG_TOKENS * gallery_rate
+                + (IMG_TOKENS + 500) * p["input"] + out_tokens * p["output"]) / 1e6)
         return usd * (0.5 if batch else 1.0)
 
     def estimate(self, misses: list[dict], batch: bool = False) -> float:
-        return float(sum(self.estimate_call(m["n_images"], batch) for m in misses))
+        return float(sum(self.estimate_call(m["n_images"], batch, m["max_tokens"]) for m in misses))
 
     @property
     def spent(self) -> float:
@@ -138,12 +158,19 @@ class Provider:
             opts["effort"] = effort
         return opts
 
-    def _store(self, key: str, parts: list[dict], answer, usage: dict, raw) -> None:
-        n_images = sum(p["type"] == "image" for p in parts)
+    @staticmethod
+    def _describe(parts: list[dict]) -> tuple[int, list[str]]:
+        return (sum(p["type"] == "image" for p in parts),
+                [p.get("text", p["type"]) for p in parts])
+
+    def _store(self, key: str, n_images: int, prompt_text: list[str], answer, usage: dict,
+               raw) -> None:
         rec = {"answer": answer, "usage": usage, "raw": raw, "model": self.model,
-               "n_images": n_images, "prompt_text": [p.get("text", p["type"]) for p in parts]}
-        (self.cache_dir / f"{key}.json").write_text(
-            json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
+               "n_images": n_images, "prompt_text": prompt_text}
+        cutoff = isinstance(raw, dict) and raw.get("stop_reason") == "max_tokens"
+        name = f"{key}.cutoff-{uuid.uuid4().hex[:8]}.json" if cutoff else f"{key}.json"
+        (self.cache_dir / name).write_text(json.dumps(rec, ensure_ascii=False, indent=1),
+                                           encoding="utf-8")
         cost = usage_usd(self.cfg, usage)
         with self._lock:
             if not np.isnan(cost):
@@ -158,13 +185,14 @@ class Provider:
         if f.exists():
             rec = json.loads(f.read_text(encoding="utf-8"))
             return rec["answer"], rec["usage"]
-        n_images = sum(p["type"] == "image" for p in parts)
+        n_images, prompt_text = self._describe(parts)
         if self.mode == "dry":
             with self._lock:
                 self.misses.append({"key": key, "system": system, "parts": parts, "schema": schema,
-                                    "max_tokens": max_tokens, "opts": opts, "n_images": n_images})
+                                    "max_tokens": max_tokens, "opts": opts, "n_images": n_images,
+                                    "prompt_text": prompt_text})
             return None, None
-        est = self.estimate_call(n_images)
+        est = self.estimate_call(n_images, max_tokens=max_tokens)
         with self._lock:
             if self.budget is not None and self._spent + self._reserved + est > self.budget:
                 raise BudgetExceeded(
@@ -176,7 +204,7 @@ class Provider:
         finally:
             with self._lock:
                 self._reserved -= est
-        self._store(key, parts, answer, usage, raw)
+        self._store(key, n_images, prompt_text, answer, usage, raw)
         return answer, usage
 
     def take_misses(self) -> tuple[list[dict], int]:
@@ -202,13 +230,16 @@ class Provider:
 class ClaudeProvider(Provider):
     """Claude through the official Anthropic SDK.
 
-    Uses structured outputs (JSON schema), the configured effort level, prompt caching on
-    the reference gallery, and server-side refusal fallbacks (live calls only: the Batches
-    API does not accept `fallbacks`, so a refused batch request is recorded as refused).
+    Structured outputs (JSON schema), the configured effort level and prompt caching on the
+    reference gallery. No server-side refusal fallbacks: a fallback would answer with a
+    different model and the Batches API does not support them, so a refusal is recorded as
+    a refusal in both modes and every answer comes from the configured model.
     """
 
     name = "claude"
     BATCH_BYTES = 180 * 2**20      # stay well under the 256 MB batch limit
+    FIRST_CHUNK = 20               # a small first batch measures the real cost per request
+    CHUNK = 200
     POLL_S = 60
 
     def __init__(self, cfg, model, max_side, effort="medium"):
@@ -216,6 +247,7 @@ class ClaudeProvider(Provider):
         import anthropic
 
         self.client = anthropic.Anthropic()
+        self.batch_dir = path(cfg, "llm_cache").parent / "llm_batches"
 
     def _params(self, system, parts, schema, max_tokens, opts) -> dict:
         content: list[dict] = []
@@ -243,63 +275,88 @@ class ClaudeProvider(Provider):
         if batch:
             usage["batch"] = True
         if resp.stop_reason == "refusal":
-            return None, usage, {"stop_reason": "refusal"}
+            details = getattr(resp, "stop_details", None)
+            return None, usage, {"stop_reason": "refusal",
+                                 "category": getattr(details, "category", None)}
         text = next((b.text for b in resp.content if b.type == "text"), None)
         if resp.stop_reason == "max_tokens" or text is None:
             return None, usage, {"stop_reason": resp.stop_reason}
         return json.loads(text), usage, {"stop_reason": resp.stop_reason, "text": text}
 
     def _call(self, system, parts, schema, max_tokens, opts):
-        resp = self.client.beta.messages.create(
-            **self._params(system, parts, schema, max_tokens, opts),
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-        )
-        return self._parse(resp)
+        return self._parse(self.client.messages.create(
+            **self._params(system, parts, schema, max_tokens, opts)))
 
-    def run_batch(self, misses: list[dict]) -> None:
-        """Send cache misses as Message Batches, wait, and write the answers to the cache."""
-        if not misses:
-            return
-        est = self.estimate(misses, batch=True)
-        if self.budget is not None and self._spent + est > self.budget:
-            raise BudgetExceeded(f"Batch of {len(misses)} calls (~${est:.2f}) would exceed the "
-                                 f"budget: spent ${self._spent:.2f} of ${self.budget:.2f}.")
-        chunks, cur, size = [], [], 0
+    # ------------------------------------------------------------------ batches
+    def _chunks(self, misses: list[dict]):
+        """Requests in chunks: a small first one, then up to CHUNK requests / BATCH_BYTES."""
+        cur, size, limit = [], 0, self.FIRST_CHUNK
         for m in misses:
             params = self._params(m["system"], m["parts"], m["schema"], m["max_tokens"], m["opts"])
             n = len(json.dumps(params))
-            if cur and size + n > self.BATCH_BYTES:
-                chunks.append(cur)
-                cur, size = [], 0
-            cur.append({"custom_id": m["key"], "params": params})
+            if cur and (size + n > self.BATCH_BYTES or len(cur) >= limit):
+                yield cur
+                cur, size, limit = [], 0, self.CHUNK
+            cur.append((m, params))
             size += n
-        chunks.append(cur)
-        by_key = {m["key"]: m for m in misses}
-        ids = [self.client.messages.batches.create(requests=c).id for c in chunks]
-        print(f"Submitted {len(misses)} requests in {len(ids)} batch(es): {', '.join(ids)}")
-        pending = set(ids)
-        while pending:
+        if cur:
+            yield cur
+
+    def _wait_and_store(self, batch_id: str, items: dict) -> int:
+        """Poll one batch until it ends, store its answers, return the number that failed."""
+        while True:
+            st = self.client.messages.batches.retrieve(batch_id)
+            if st.processing_status == "ended":
+                c = st.request_counts
+                print(f"{batch_id}: ended, {c.succeeded} succeeded, {c.errored} errored, "
+                      f"{c.expired} expired")
+                break
+            print(f"{batch_id}: {st.processing_status}, {st.request_counts.processing} processing")
             time.sleep(self.POLL_S)
-            for b in list(pending):
-                st = self.client.messages.batches.retrieve(b)
-                if st.processing_status == "ended":
-                    pending.discard(b)
-                    print(f"{b}: ended, {st.request_counts.succeeded} succeeded, "
-                          f"{st.request_counts.errored} errored, {st.request_counts.expired} expired")
-                else:
-                    print(f"{b}: {st.processing_status}, {st.request_counts.processing} processing")
         failed = 0
-        for b in ids:
-            for r in self.client.messages.batches.results(b):
-                m = by_key.get(r.custom_id)
-                if m is None:
-                    continue
-                if r.result.type == "succeeded":
-                    answer, usage, raw = self._parse(r.result.message, batch=True)
-                    self._store(m["key"], m["parts"], answer, usage, raw)
-                else:
-                    failed += 1
+        for r in self.client.messages.batches.results(batch_id):
+            it = items.get(r.custom_id)
+            if it is None:
+                continue
+            if r.result.type == "succeeded":
+                answer, usage, raw = self._parse(r.result.message, batch=True)
+                self._store(r.custom_id, it["n_images"], it["prompt_text"], answer, usage, raw)
+            else:
+                failed += 1
+        (self.batch_dir / f"{batch_id}.json").unlink(missing_ok=True)
+        return failed
+
+    def collect_pending(self) -> None:
+        """Finish batches that an earlier, interrupted run submitted (ids are saved on disk),
+        so their answers are stored and their cost is counted before anything new is sent."""
+        for f in sorted(self.batch_dir.glob("*.json")) if self.batch_dir.exists() else []:
+            rec = json.loads(f.read_text(encoding="utf-8"))
+            print(f"Collecting batch {rec['id']} from an earlier run")
+            self._wait_and_store(rec["id"], rec["items"])
+
+    def run_batch(self, misses: list[dict]) -> None:
+        """Send cache misses as Message Batches, one chunk at a time. Before each chunk the
+        remaining cost is re-estimated (measured batch costs replace the prior after the
+        first chunk) and the run stops if the budget would be exceeded."""
+        self.collect_pending()
+        misses = [m for m in misses if not (self.cache_dir / f"{m['key']}.json").exists()]
+        failed = 0
+        for chunk in self._chunks(misses):
+            todo = [m for m, _ in chunk]
+            est = self.estimate(todo, batch=True)
+            if self.budget is not None and self._spent + est > self.budget:
+                raise BudgetExceeded(
+                    f"Next batch of {len(todo)} calls (~${est:.2f}) would exceed the budget: "
+                    f"spent ${self._spent:.2f} of ${self.budget:.2f}.")
+            batch = self.client.messages.batches.create(
+                requests=[{"custom_id": m["key"], "params": params} for m, params in chunk])
+            items = {m["key"]: {"n_images": m["n_images"], "prompt_text": m["prompt_text"]}
+                     for m in todo}
+            self.batch_dir.mkdir(parents=True, exist_ok=True)
+            (self.batch_dir / f"{batch.id}.json").write_text(
+                json.dumps({"id": batch.id, "items": items}), encoding="utf-8")
+            print(f"Submitted {len(todo)} requests as {batch.id} (~${est:.2f})")
+            failed += self._wait_and_store(batch.id, items)
         if failed:
             print(f"{failed} batch request(s) failed; the live pass will retry them.")
 

@@ -109,7 +109,7 @@ def test_guarded_refuses_run_over_budget(cfg, images):
     guarded(p, execute, estimate_only=True)                # prints, never raises
 
 
-def test_claude_batch_writes_cache(cfg, images, monkeypatch):
+def test_claude_batch_writes_cache(cfg, images, monkeypatch, tmp_path):
     """run_batch submits uncached calls and stores the parsed answers with batch pricing."""
     created = []
 
@@ -138,6 +138,7 @@ def test_claude_batch_writes_cache(cfg, images, monkeypatch):
     prov = ClaudeProvider.__new__(ClaudeProvider)
     Provider.__init__(prov, cfg, "fake-model", 768, effort="low")
     prov.client = SimpleNamespace(messages=SimpleNamespace(batches=Batches()))
+    prov.batch_dir = tmp_path / "llm_batches"
 
     prov.mode = "dry"
     for img in images:
@@ -152,3 +153,62 @@ def test_claude_batch_writes_cache(cfg, images, monkeypatch):
     assert ans == {"choice": "B"} and usage["batch"] is True
     assert usage_usd(cfg, usage) == pytest.approx((1000 * 4 + 100 * 20) / 1e6 / 2)
     assert prov.spent == pytest.approx(3 * usage_usd(cfg, usage))
+    assert not list(prov.batch_dir.glob("*.json"))      # pending record removed once stored
+
+
+def test_model_without_price_refuses_budget(cfg):
+    cfg["llm"]["prices"] = {}
+    with pytest.raises(ValueError, match="No price"):
+        FakeProvider(cfg)
+
+
+def test_cutoff_answer_is_paid_but_not_cached(cfg, images):
+    class Cutoff(FakeProvider):
+        def _call(self, system, parts, schema, max_tokens, opts):
+            self.calls += 1
+            return (None, {"model": "fake-model", "input": 0, "output": 10_000,
+                           "cache_read": 0, "cache_write": 0}, {"stop_reason": "max_tokens"})
+
+    p = Cutoff(cfg)
+    assert p.complete("s", parts(images[0]), SCHEMA)[0] is None
+    assert p.complete("s", parts(images[0]), SCHEMA)[0] is None
+    assert p.calls == 2                                  # asked again: not a cache hit
+    assert cost_summary(cfg) == pytest.approx(0.4)       # but both calls are counted
+
+
+def test_batch_prior_prices_gallery_as_cache_write(cfg):
+    p = FakeProvider(cfg)
+    live, batch = p.estimate_call(41), p.estimate_call(41, batch=True)
+    assert batch > live                                  # 40 gallery images at $5/M vs $0.2/M
+    gallery = 40 * 800 * 5.0 / 1e6
+    assert batch == pytest.approx((gallery + 1300 * 4.0 / 1e6 + 1000 * 20.0 / 1e6) / 2)
+
+
+def test_interrupted_batch_is_collected(cfg, images, tmp_path, monkeypatch):
+    import json as _json
+    msg = SimpleNamespace(model="fake-model", stop_reason="end_turn",
+                          content=[SimpleNamespace(type="text", text='{"choice": "C"}')],
+                          usage=SimpleNamespace(input_tokens=10, output_tokens=10,
+                                                cache_read_input_tokens=0,
+                                                cache_creation_input_tokens=0))
+
+    class Batches:
+        def retrieve(self, bid):
+            return SimpleNamespace(processing_status="ended", request_counts=SimpleNamespace(
+                succeeded=1, errored=0, expired=0, processing=0))
+
+        def results(self, bid):
+            yield SimpleNamespace(custom_id=key, result=SimpleNamespace(type="succeeded",
+                                                                       message=msg))
+
+    prov = ClaudeProvider.__new__(ClaudeProvider)
+    Provider.__init__(prov, cfg, "fake-model", 768, effort="low")
+    prov.client = SimpleNamespace(messages=SimpleNamespace(batches=Batches()))
+    prov.batch_dir = tmp_path / "llm_batches"
+    prov.batch_dir.mkdir()
+    key = prov._key("s", parts(images[0]), SCHEMA, prov._opts(None))
+    (prov.batch_dir / "b9.json").write_text(_json.dumps(
+        {"id": "b9", "items": {key: {"n_images": 1, "prompt_text": ["image", "q"]}}}))
+    prov.collect_pending()
+    assert prov.complete("s", parts(images[0]), SCHEMA)[0] == {"choice": "C"}
+    assert prov.spent > 0 and not (prov.batch_dir / "b9.json").exists()

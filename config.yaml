@@ -30,7 +30,7 @@ loc:
     - "bubley, esther"
     - "parks, gordon"
   max_per_photographer: 800     # Evans has 811 scanned images, the others 1,500-22,600
-  image_variant: large          # ~1024 px, ~0.3 MB
+  image_variant: medium         # 640 px, 40-180 KB; "large" (1024 px) trickles at ~4 KB/s for files LoC has not cached
   request_delay_s: 1.0          # between metadata pages
   download_delay_s: 1.0         # LoC allows 150 image requests/min and blocks for 1 h above that
 
