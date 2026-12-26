@@ -68,6 +68,9 @@ def main(argv=None) -> None:
                    help="every test image of the pool, not only the LLM episodes' test images")
 
     sub.add_parser("llm-cost", help="token usage and cost of all cached LLM calls")
+    p = sub.add_parser("llm-check", help="free check that the API key works and the model exists")
+    p.add_argument("--provider", default=None, choices=["gemini"],
+                   help="default: llm.provider in config.yaml")
 
     sub.add_parser("report", help="summary tables, confusion matrices, UMAP plots")
     sub.add_parser("dataset-stats", help="per-photographer dataset table and example grid")
@@ -122,6 +125,10 @@ def main(argv=None) -> None:
         from pstyle.llm import run as llm_run
         llm_run.memorization(cfg, args.pool, args.provider, args.batch, args.estimate,
                              args.all_test)
+    elif args.cmd == "llm-check":
+        from pstyle.llm.providers import get_provider
+        prov = get_provider(cfg, args.provider)
+        print(f"OK: {prov.check()}. Budget ${prov.budget}, spent so far ${prov.spent:.2f}.")
     elif args.cmd == "llm-cost":
         from pstyle.llm.providers import cost_summary
         cost_summary(cfg)

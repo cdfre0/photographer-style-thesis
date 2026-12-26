@@ -121,3 +121,12 @@ def test_missing_key_message(cfg, monkeypatch):
     p = GeminiProvider(cfg, "gemini-3.1-pro-preview", 768)
     with pytest.raises(RuntimeError, match=".env"):
         p.client
+
+
+def test_check_uses_free_metadata_call(cfg):
+    p = GeminiProvider(cfg, "gemini-3.1-pro-preview", 768)
+    got = []
+    p._client = SimpleNamespace(models=SimpleNamespace(get=lambda model: got.append(model) or
+                                SimpleNamespace(name=f"models/{model}", display_name="Gemini",
+                                                version="3.1", input_token_limit=1_000_000)))
+    assert "models/gemini-3.1-pro-preview" in p.check() and got == ["gemini-3.1-pro-preview"]

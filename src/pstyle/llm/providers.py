@@ -422,8 +422,10 @@ class GeminiProvider(Provider):
     REFUSALS = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
                 "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "LANGUAGE", "OTHER"}
 
-    def __init__(self, cfg, model, max_side, effort="low", media_resolution="medium"):
+    def __init__(self, cfg, model, max_side, effort="low", media_resolution="medium",
+                 api_version=None):
         super().__init__(cfg, model, max_side, effort=effort, media_resolution=media_resolution)
+        self.api_version = api_version   # preview models are served on "v1beta" only
         self.img_tokens = self.IMG_TOKENS.get(media_resolution, 1120) + 10
         self.live_gallery_cached = False
         self._client = None
@@ -442,6 +444,7 @@ class GeminiProvider(Provider):
                 raise RuntimeError("No Gemini API key: put GEMINI_API_KEY=... in the project's "
                                    ".env file (gitignored) or set it in the environment.")
             self._client = genai.Client(api_key=key, http_options=types.HttpOptions(
+                api_version=self.api_version,
                 retry_options=types.HttpRetryOptions(attempts=5)))
         return self._client
 
@@ -492,6 +495,12 @@ class GeminiProvider(Provider):
             return json.loads(text), usage, {**raw, "stop_reason": reason, "text": text}
         except (TypeError, ValueError):
             return None, usage, {**raw, "stop_reason": "malformed", "text": text}
+
+    def check(self) -> str:
+        """Free metadata request: is the key valid and the model available?"""
+        m = self.client.models.get(model=self.model)
+        return (f"{m.name} ({m.display_name}), version {m.version}, "
+                f"input limit {m.input_token_limit:,} tokens")
 
     def _call(self, system, parts, schema, max_tokens, opts):
         return self._parse(self.client.models.generate_content(
