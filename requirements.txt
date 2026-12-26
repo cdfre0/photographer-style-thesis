@@ -13,4 +13,5 @@ open_clip_torch>=2.24
 transformers>=4.45
 anthropic>=1.0
 openai>=2.0
+google-genai>=3.12
 pytest>=8.0

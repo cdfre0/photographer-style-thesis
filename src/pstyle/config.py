@@ -22,6 +22,23 @@ def root(cfg: dict) -> Path:
     return Path(cfg["_root"])
 
 
+def load_env_file(cfg: dict) -> None:
+    """Read KEY=VALUE lines from <project>/.env into the environment (variables already set
+    win). Keeps API keys out of the code, the shell history and git (.env is gitignored)."""
+    import os
+    f = root(cfg) / ".env"
+    if not f.exists():
+        return
+    for line in f.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip().removeprefix("export ").strip(), v.strip().strip('"').strip("'")
+        if k and v:
+            os.environ.setdefault(k, v)
+
+
 def path(cfg: dict, key: str) -> Path:
     """Absolute path for an entry of `paths:` in the config."""
     return root(cfg) / cfg["paths"][key]

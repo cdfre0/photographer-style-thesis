@@ -49,7 +49,8 @@ def main(argv=None) -> None:
 
     p = sub.add_parser("llm", help="LLM baselines")
     p.add_argument("--pool", required=True)
-    p.add_argument("--provider", default="claude", choices=["claude", "openai"])
+    p.add_argument("--provider", default=None, choices=["claude", "openai", "gemini"],
+                   help="default: llm.provider in config.yaml")
     p.add_argument("--conditions", nargs="+", default=None,
                    help="fewshot_k1 fewshot_k3 fewshot_k5 describe closed_zero open_zero "
                         "(default: all few-shot k values + describe)")
@@ -59,7 +60,8 @@ def main(argv=None) -> None:
 
     p = sub.add_parser("memorization", help="ask the LLM whether it recognises each test photo")
     p.add_argument("--pool", required=True)
-    p.add_argument("--provider", default="claude", choices=["claude", "openai"])
+    p.add_argument("--provider", default=None, choices=["claude", "openai", "gemini"],
+                   help="default: llm.provider in config.yaml")
     p.add_argument("--batch", action="store_true", help="send uncached calls as Message Batches (50%% price)")
     p.add_argument("--estimate", action="store_true", help="only price the run; no API calls")
     p.add_argument("--all-test", action="store_true",
@@ -78,6 +80,8 @@ def main(argv=None) -> None:
 
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
+    if getattr(args, "provider", "unset") is None:
+        args.provider = cfg["llm"].get("provider", "claude")
 
     if args.cmd == "loc-download":
         from pstyle.data import photogrammar

@@ -118,13 +118,21 @@ finetune:
 
 # ---------------------------------------------------------------- LLM baselines
 llm:
+  provider: gemini              # used when --provider is not given
   providers:
     claude:
       model: claude-opus-5-5
       effort: low                 # classification calls; thinking cannot be turned off on Opus 5.5
     openai:
       model: null               # set to the OpenAI vision model you test, e.g. from their model list
-  budget_usd: 50                # hard limit on total LLM spend (summed over results/llm_cache)
+    gemini:
+      model: gemini-3.1-pro-preview   # Gemini Pro tier (preview); stronger, 2x price: gemini-4-carbon
+      effort: low                 # -> thinking_level (low / medium / high); Pro models always think
+      media_resolution: medium    # 560 tokens per image (low 280, high 1120 = API default)
+  # Hard limit on total LLM spend in USD, summed over results/llm_cache (all providers).
+  # Test run: 9 USD ~ 37 zl at 4.15 PLN/USD (NBP, 2026-12-23), margin for bank FX fees and the
+  # last call's overshoot. Raise it only when you decide to spend more.
+  budget_usd: 9.0
   describe_effort: medium       # effort for the style-description calls (RQ3)
   max_side: 768                 # images are resized before sending (controls token cost)
   episode_size: 8               # photographers per few-shot episode (A..H)
@@ -136,6 +144,10 @@ llm:
   prices:
     # Claude prices checked 2026-12-21 (claude-api skill, cached 2026-11-03). Batch calls cost 50%.
     claude-opus-5-5: {input: 4.0, output: 20.0, cache_read: 0.2, cache_write: 5.0}
+    # Gemini prices checked 2026-12-26 (ai.google.dev pricing, paid tier, prompts <= 200k tokens;
+    # output includes thinking tokens; implicit caching only, so no cache-write price).
+    gemini-3.1-pro-preview: {input: 2.0, output: 12.0, cache_read: 0.2, cache_write: 0.0}
+    gemini-4-carbon: {input: 4.0, output: 20.0, cache_read: 0.2, cache_write: 0.0}
 
 eval:
   bootstrap: 10000

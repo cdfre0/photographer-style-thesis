@@ -108,6 +108,8 @@ class Provider:
         if self.budget is not None and _price(cfg, model) is None:
             raise ValueError(f"No price for model {model!r} in llm.prices: the budget guard "
                              "cannot count its cost. Add its prices to config.yaml.")
+        self.img_tokens = IMG_TOKENS      # prior tokens per image (provider-specific)
+        self.live_gallery_cached = True   # live prior: reference gallery read from a cache
         self._lock = threading.Lock()
         self._spent = spent_usd(cfg)
         self._reserved = 0.0          # estimated cost of calls in flight (parallel workers)
@@ -127,10 +129,13 @@ class Provider:
         if m:
             return float(np.mean(m))
         p = _price(self.cfg, self.model) or {"input": 0, "output": 0}
-        gallery_rate = p.get("cache_write", p["input"]) if batch else p.get("cache_read", p["input"])
+        if batch:
+            gallery_rate = p.get("cache_write") or p["input"]
+        else:
+            gallery_rate = p.get("cache_read", p["input"]) if self.live_gallery_cached else p["input"]
         out_tokens = PRIOR_LONG_OUTPUT_TOKENS if max_tokens > 8000 else PRIOR_OUTPUT_TOKENS
-        usd = ((max(0, n_images - 1) * IMG_TOKENS * gallery_rate
-                + (IMG_TOKENS + 500) * p["input"] + out_tokens * p["output"]) / 1e6)
+        usd = ((max(0, n_images - 1) * self.img_tokens * gallery_rate
+                + (self.img_tokens + 500) * p["input"] + out_tokens * p["output"]) / 1e6)
         return usd * (0.5 if batch else 1.0)
 
     def estimate(self, misses: list[dict], batch: bool = False) -> float:
@@ -167,7 +172,8 @@ class Provider:
                raw) -> None:
         rec = {"answer": answer, "usage": usage, "raw": raw, "model": self.model,
                "n_images": n_images, "prompt_text": prompt_text}
-        cutoff = isinstance(raw, dict) and raw.get("stop_reason") == "max_tokens"
+        # Not cached (asked again next run), but counted: cut off, or unparseable output.
+        cutoff = isinstance(raw, dict) and raw.get("stop_reason") in ("max_tokens", "malformed")
         name = f"{key}.cutoff-{uuid.uuid4().hex[:8]}.json" if cutoff else f"{key}.json"
         (self.cache_dir / name).write_text(json.dumps(rec, ensure_ascii=False, indent=1),
                                            encoding="utf-8")
@@ -399,7 +405,101 @@ class OpenAIProvider(Provider):
         return json.loads(msg.content), usage, {"text": msg.content}
 
 
-PROVIDERS = {"claude": ClaudeProvider, "openai": OpenAIProvider}
+class GeminiProvider(Provider):
+    """Gemini through the official google-genai SDK (generate_content).
+
+    JSON output constrained by the JSON schema (response_json_schema), thinking level from the
+    configured effort (Gemini Pro models always think; thinking tokens are billed as output),
+    images at a fixed media resolution. No fallbacks: every answer comes from the configured
+    model. Gemini caches repeated prompt prefixes implicitly (best effort), so live estimates
+    price the reference gallery at the full input rate and measured calls replace the prior.
+
+    The API key is read from GEMINI_API_KEY or GOOGLE_API_KEY, or from <project>/.env.
+    """
+
+    name = "gemini"
+    IMG_TOKENS = {"low": 280, "medium": 560, "high": 1120}   # Gemini 3+ per image (docs)
+    REFUSALS = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+                "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "LANGUAGE", "OTHER"}
+
+    def __init__(self, cfg, model, max_side, effort="low", media_resolution="medium"):
+        super().__init__(cfg, model, max_side, effort=effort, media_resolution=media_resolution)
+        self.img_tokens = self.IMG_TOKENS.get(media_resolution, 1120) + 10
+        self.live_gallery_cached = False
+        self._client = None
+
+    @property
+    def client(self):
+        """Created on the first live call, so pricing a run (--estimate) needs no key."""
+        if self._client is None:
+            import os
+            from google import genai
+            from google.genai import types
+            from pstyle.config import load_env_file
+            load_env_file(self.cfg)
+            key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+            if not key:
+                raise RuntimeError("No Gemini API key: put GEMINI_API_KEY=... in the project's "
+                                   ".env file (gitignored) or set it in the environment.")
+            self._client = genai.Client(api_key=key, http_options=types.HttpOptions(
+                retry_options=types.HttpRetryOptions(attempts=5)))
+        return self._client
+
+    def _config(self, system, schema, max_tokens, opts):
+        from google.genai import types
+        return types.GenerateContentConfig(
+            system_instruction=system, max_output_tokens=max_tokens,
+            response_mime_type="application/json", response_json_schema=schema,
+            thinking_config=types.ThinkingConfig(
+                thinking_level=types.ThinkingLevel[opts["effort"].upper()]),
+            media_resolution=types.MediaResolution[
+                f"MEDIA_RESOLUTION_{opts['media_resolution'].upper()}"])
+
+    def _contents(self, parts):
+        from google.genai import types
+        out = []
+        for p in parts:
+            if p["type"] == "text":
+                out.append(types.Part.from_text(text=p["text"]))
+            elif p["type"] == "image":
+                out.append(types.Part.from_bytes(
+                    data=base64.standard_b64decode(jpeg_b64(p["path"], self.max_side)),
+                    mime_type="image/jpeg"))
+        return out           # "cache" markers (Claude prompt caching) are not needed here
+
+    def _parse(self, resp):
+        u = resp.usage_metadata
+        prompt = (getattr(u, "prompt_token_count", None) or 0) if u else 0
+        cached = (getattr(u, "cached_content_token_count", None) or 0) if u else 0
+        thoughts = (getattr(u, "thoughts_token_count", None) or 0) if u else 0
+        cand = (getattr(u, "candidates_token_count", None) or 0) if u else 0
+        # Priced under the requested model ID (llm.prices); the served version is kept in raw.
+        usage = {"model": self.model, "input": prompt - cached, "output": cand + thoughts,
+                 "cache_read": cached, "cache_write": 0, "thoughts": thoughts}
+        raw = {"model_version": getattr(resp, "model_version", None)}
+        fb = getattr(resp, "prompt_feedback", None)
+        block = getattr(fb, "block_reason", None) if fb else None
+        if block or not resp.candidates:
+            return None, usage, {**raw, "stop_reason": "refusal",
+                                 "category": getattr(block, "name", str(block))}
+        reason = getattr(resp.candidates[0].finish_reason, "name", str(resp.candidates[0].finish_reason))
+        if reason == "MAX_TOKENS":
+            return None, usage, {**raw, "stop_reason": "max_tokens"}
+        if reason in self.REFUSALS:
+            return None, usage, {**raw, "stop_reason": "refusal", "category": reason}
+        text = resp.text
+        try:
+            return json.loads(text), usage, {**raw, "stop_reason": reason, "text": text}
+        except (TypeError, ValueError):
+            return None, usage, {**raw, "stop_reason": "malformed", "text": text}
+
+    def _call(self, system, parts, schema, max_tokens, opts):
+        return self._parse(self.client.models.generate_content(
+            model=self.model, contents=self._contents(parts),
+            config=self._config(system, schema, max_tokens, opts)))
+
+
+PROVIDERS = {"claude": ClaudeProvider, "openai": OpenAIProvider, "gemini": GeminiProvider}
 
 
 def get_provider(cfg: dict, name: str) -> Provider:
