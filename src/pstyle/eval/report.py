@@ -118,10 +118,14 @@ def run(cfg: dict) -> pd.DataFrame:
             provider = method.split("_")[1]
             mf = rep / f"memorization__{provider}__{pool}.csv"
             if mf.exists():
-                memo = pd.read_csv(mf, dtype={"image_id": str}).set_index("image_id").recognized
+                from pstyle.llm.run import memo_correct
+                m = pd.read_csv(mf, dtype={"image_id": str})
+                ok = m.recognized.astype(bool) & memo_correct(m)
+                status = pd.Series(np.where(ok, "recognised, right photographer", np.where(
+                    m.recognized.astype(bool), "claimed, wrong photographer", "not recognised")),
+                    index=m.image_id)
                 te = df[df.split == "test"]
-                known = te.image_id.map(memo).fillna(False).astype(bool).map(
-                    {True: "recognised", False: "not recognised"})
+                known = te.image_id.map(status).fillna("not checked")
                 g = by_group(df, known.reindex(df.index))
                 g.insert(0, "pool", pool)
                 g.insert(0, "method", method)

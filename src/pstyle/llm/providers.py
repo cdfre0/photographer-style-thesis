@@ -83,6 +83,12 @@ def spent_usd(cfg: dict) -> float:
     return float(sum(c for c in costs if not np.isnan(c)))
 
 
+def unpriced_models(cfg: dict) -> set[str]:
+    """Models of stored calls with no price in llm.prices: spent_usd cannot count them."""
+    return {r["usage"].get("model", "?") for r in _records(cfg)
+            if _price(cfg, r["usage"].get("model", "")) is None}
+
+
 class Provider:
     """Budget rules
     - A budget needs a price for the model (config llm.prices); otherwise nothing could be
@@ -108,6 +114,9 @@ class Provider:
         if self.budget is not None and _price(cfg, model) is None:
             raise ValueError(f"No price for model {model!r} in llm.prices: the budget guard "
                              "cannot count its cost. Add its prices to config.yaml.")
+        if self.budget is not None and (blind := unpriced_models(cfg)):
+            raise ValueError(f"Stored calls of {sorted(blind)} have no price in llm.prices, so "
+                             "the spend so far would be undercounted. Add their prices.")
         self.img_tokens = IMG_TOKENS      # prior tokens per image (provider-specific)
         self.live_gallery_cached = True   # live prior: reference gallery read from a cache
         self._lock = threading.Lock()
@@ -423,9 +432,10 @@ class GeminiProvider(Provider):
                 "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "LANGUAGE", "OTHER"}
 
     def __init__(self, cfg, model, max_side, effort="low", media_resolution="medium",
-                 api_version=None):
+                 api_version=None, timeout_s=300):
         super().__init__(cfg, model, max_side, effort=effort, media_resolution=media_resolution)
         self.api_version = api_version   # preview models are served on "v1beta" only
+        self.timeout_s = timeout_s       # per request: an overloaded model must not hang a run
         self.img_tokens = self.IMG_TOKENS.get(media_resolution, 1120) + 10
         self.live_gallery_cached = False
         self._client = None
@@ -444,8 +454,8 @@ class GeminiProvider(Provider):
                 raise RuntimeError("No Gemini API key: put GEMINI_API_KEY=... in the project's "
                                    ".env file (gitignored) or set it in the environment.")
             self._client = genai.Client(api_key=key, http_options=types.HttpOptions(
-                api_version=self.api_version,
-                retry_options=types.HttpRetryOptions(attempts=5)))
+                api_version=self.api_version, timeout=int(self.timeout_s * 1000),
+                retry_options=types.HttpRetryOptions(attempts=5, max_delay=60.0)))
         return self._client
 
     def _config(self, system, schema, max_tokens, opts):
@@ -503,9 +513,22 @@ class GeminiProvider(Provider):
                 f"input limit {m.input_token_limit:,} tokens")
 
     def _call(self, system, parts, schema, max_tokens, opts):
-        return self._parse(self.client.models.generate_content(
-            model=self.model, contents=self._contents(parts),
-            config=self._config(system, schema, max_tokens, opts)))
+        from google.genai import errors
+        try:
+            resp = self.client.models.generate_content(
+                model=self.model, contents=self._contents(parts),
+                config=self._config(system, schema, max_tokens, opts))
+        except errors.ClientError as e:
+            if e.code == 429 and "free_tier" in str(e) and "limit: 0" in str(e):
+                raise RuntimeError(
+                    f"The API key's project is on the Gemini free tier, where {self.model} has "
+                    "no quota. In Google AI Studio click 'Set up billing' for that project "
+                    "(Paid tier, prepaid credit), then run again.") from e
+            if e.code == 402:
+                raise RuntimeError("Gemini prepaid credit is used up (HTTP 402): add credit "
+                                   "in Google AI Studio or stop here.") from e
+            raise
+        return self._parse(resp)
 
 
 PROVIDERS = {"claude": ClaudeProvider, "openai": OpenAIProvider, "gemini": GeminiProvider}

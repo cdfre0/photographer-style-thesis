@@ -15,9 +15,10 @@ Numbers marked ⟨run⟩ are filled from `results/reports/dataset_summary.md` af
 | statsmodels | 0.15.0 | McNemar test, Holm correction |
 | umap-learn | 0.6.1 | 2-D maps of the style space |
 | anthropic SDK | 2.23.0 | Claude API (Messages, Message Batches) |
+| google-genai SDK | 3.12.0 | Gemini API (generate_content) |
 | GPU | NVIDIA RTX 2070 Super Max-Q, 8 GB | all trained models |
 
-- No LangChain: every LLM call is one Messages API request with a JSON schema (structured output);
+- No LangChain: every LLM call is one API request with a JSON schema (structured output);
   an orchestration framework adds nothing here. (The Word outline mentions LangChain; drop it or justify.)
 - Reproducibility: seed 42 for sampling, splits, models and LLM episodes; seed 0 for the
   bootstrap CIs, paired bootstrap and UMAP; every LLM response cached with prompt text and model
@@ -97,29 +98,53 @@ predictions/<method>__<pool>.csv → report (tables, confusion matrices, UMAP) a
 Backbones: CLIP ViT-B/16 (text-supervised), SigLIP ViT-B/16 (text-supervised, sigmoid loss),
 DINOv2-base (self-supervised, no text). Robustness: grayscale and centre-crop variants.
 
-## 3.6 LLM protocol (Claude)
+## 3.6 LLM protocol (Gemini; Claude kept as an alternative provider)
 
-- Model: `claude-opus-5-5` (Anthropic), structured JSON output; effort `low` for classification,
-  `medium` for style descriptions; adaptive thinking (cannot be disabled on this model).
-- No server-side fallback model: every answer comes from the configured model; refusals recorded.
-- Images resized to ≤ 768 px before sending.
+- Provider decision (2026-12-26): Gemini, because a Gemini API key was available; the Claude
+  code path stays (`--provider claude`), same prompts, schemas, cache and budget guard.
+- Model: `gemini-3.1-pro-preview` (Google, preview model; API version `v1beta`, served version
+  recorded with every answer, e.g. `3.1-pro-preview-01-2026`; input limit 1,048,576 tokens).
+  Output constrained by the JSON schema (`response_json_schema`); thinking level `low` for
+  classification, `medium` for style descriptions (Pro models always think; no off switch).
+- Images: resized to ≤ 768 px, sent at media resolution `medium` = 560 tokens per image
+  (Gemini 3/4 table: low 280, medium 560, high 1120 = API default). Measured on archive images:
+  a 50-image prompt ≈ 26,900 input tokens.
+- Prices (paid tier, prompts ≤ 200k tokens, checked 2026-12-26 at aistudio.google.com/docs/pricing):
+  input $2.00, output $12.00 per 1M tokens (output includes thinking tokens), cached input $0.20.
+  No free tier for this model. Alternative: `gemini-4-carbon` $4 / $20.
+- No fallback model: every answer comes from the configured model; refusals (blocked prompt or
+  safety finish) recorded as refusals; answers cut off at the token limit or not valid JSON are
+  counted in the cost but asked again.
+- Claude settings if used: `claude-opus-5-5`, effort `low` / `medium`, adaptive thinking.
 - Episodes: the pool's seen photographers shuffled and split into round(n/8) groups, anonymous
   labels A, B, C, …: the archive (10 photographers) is one 10-way episode (A–J); the modern pool
   (23) three episodes of 8, 8 and 7.
 - Conditions:
   - `fewshot_k1/k3/k5`: k reference images per photographer, then one test image.
-  - `describe`: Claude writes a style description per photographer from the 5 references,
-    then classifies test images from the descriptions only (describe-then-match) [32].
+  - `describe`: the model writes a style description per photographer from the 5 references,
+    then classifies test images from the descriptions only (describe-then-match) [32]. The prompt
+    tells it to refer to photographers only by letter, never by name (added 2026-12-26: in a free
+    validation run with `gemini-3.5-flash-lite`, all 10 archive descriptions named an FSA
+    photographer, 0 of 10 correctly, which would let the matching step use name knowledge
+    instead of the description). Any pool photographer's surname still found in a description is
+    logged in `descriptions__*__names.json`.
   - `closed_zero`: real names, no examples.
   - `open_zero`: "who took this?" with no list.
   - Both zero-shot conditions are run on the archive pool only (planned): the names of Commons
     users mean nothing to a model, so these conditions measure prior knowledge of famous names.
-  - `memorization`: does the model recognise this specific photo (title, place, year)?
+  - `memorization`: does the model recognise this specific photo (title, photographer, place,
+    year)? A photo counts as recognised only if the named photographer has the true surname
+    (`photographer_correct`): in the validation run Flash-Lite claimed 3 of 3 photos as known,
+    all with the wrong photographer. Report groups: recognised with the right photographer /
+    claimed with a wrong photographer / not recognised.
 - Test images: up to 25 per photographer per episode (`llm.test_per_class`, cost control), same
   images for every condition.
 - Fair comparison: trained models are re-scored on exactly the LLM's candidate sets.
-- Cost control: hard budget 50 USD; runs priced before they start; prompt caching of the
-  reference gallery; optional Message Batches (50% price).
+- Cost control: hard budget in `llm.budget_usd` (9 USD for the test run ≈ 37 zł at 4.15 PLN/USD,
+  NBP 2026-12-23; the overall plan was ≤ 50 USD); every run priced before it starts (dry pass
+  over the cache), every paid call checked again; stored calls of a model without a price block
+  the start. Claude: prompt caching of the reference gallery and optional Message Batches (50%);
+  Gemini: implicit caching only (best effort), so estimates price the gallery at the full rate.
 - System prompt (verbatim, `src/pstyle/llm/prompts.py`): "You are an expert in photography, photo
   history and visual style. You analyse photographs the way a curator does: light, tonality,
   composition, framing, distance to the subject, timing, subject matter and mood. Answer only

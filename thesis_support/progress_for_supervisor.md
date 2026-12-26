@@ -19,8 +19,10 @@ Date of this state: 2026-12-21.
     of the above-chance accuracy, the full model is significantly better in both pools;
   - grayscale (modern −7 points, still far above chance), centre crop (no archive-mark shortcut).
 - Per-photographer subject profiles (themes) as data for the "key features" question.
-- Claude (vision LLM) experiment code ready with a hard 50 USD budget guard; not run yet.
-  Estimates: the archive pool complete ≈ $38; the modern pool must be scaled down to fit the rest.
+- Vision-LLM experiment code ready for Gemini 3.1 Pro (provider changed from Claude on
+  2026-12-26; Claude kept as an option) with a hard budget guard; all conditions validated end to
+  end on a free model. First paid step: a ~40 zł test run (archive, 50 test images,
+  few-shot k=1 and k=5, describe-then-match, zero-shot with names, memorization; ≈ $7 estimated).
 - Supporting material for writing: verified bibliography (72 references), chapter outline with page
   budget, methods facts, results facts with tables and figures.
 
@@ -31,12 +33,12 @@ Date of this state: 2026-12-21.
 - Title unchanged.
 
 ## Next steps
-- Claude pilot (50 images), then the main runs within budget; memorization check.
+- Gemini test run (~40 zł), then decide the scope of the main runs from the measured cost.
 - Writing: theory chapter (Background) and Methods from the fact sheets.
 - Optional: Unsplash Lite pool, own photos as a clean control no LLM has seen.
 
 ## Questions for the supervisor
 - Is the Wikimedia Commons pool acceptable as the "modern photographers" pool, given that some
   photographers specialise in one subject (handled by the subject control)?
-- Is a 50 USD LLM budget with one model (Claude Opus 5.5) enough, or should a second model be compared?
+- Is one LLM (Gemini 3.1 Pro, preview) enough, or should a second model be compared?
 - Which citation style does the department require (IEEE assumed)?

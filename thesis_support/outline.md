@@ -30,10 +30,10 @@ hypothesis per research question:
     one subject). Concept-bottleneck construction [71, 72].
   - Controls reported with H1, not hypotheses: shoot-disjoint vs random split (leakage size);
     central 70% crop (archive marks at the edges).
-- **RQ2** How does a vision-LLM (Claude) compare with the trained models on the same candidate sets?
-  - H2: few-shot Claude is less accurate than the best trained model on the same 8-way episodes [30].
-  - H2b: Claude is more accurate on the famous archive pool than on the modern pool, and on photos
-    it reports recognising than on the others (memorization) [56, 57].
+- **RQ2** How does a vision-LLM (Gemini 3.1 Pro) compare with the trained models on the same candidate sets?
+  - H2: the few-shot LLM is less accurate than the best trained model on the same episodes [30].
+  - H2b: the LLM is more accurate on the famous archive pool than on the modern pool, and on photos
+    it recognises with the right photographer than on the others (memorization) [56, 57].
 - **RQ3** Do the LLM's style descriptions capture what distinguishes a photographer?
   - H3: classifying from the LLM's own written descriptions (describe-then-match) beats chance [32];
     the descriptions name traits that photo historians attribute to the same photographers [64, 67].

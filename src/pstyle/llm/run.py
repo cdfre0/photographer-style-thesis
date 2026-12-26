@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import string
 from concurrent.futures import ThreadPoolExecutor
 
@@ -100,20 +101,31 @@ def episode_plan(cfg: dict, pool: str):
     return classes, plan
 
 
+def pilot_plan(plan: list, n: int) -> list:
+    """The first n test images of the plan (in episode order): the pilot subset."""
+    trimmed = []
+    for e, letters, refs, tests in plan:
+        take = tests.head(max(0, n))
+        n -= len(take)
+        if len(take):
+            trimmed.append((e, letters, refs, take))
+    return trimmed
+
+
+def named_photographers(text: str, classes: list[str]) -> list[str]:
+    """Pool photographers whose surname appears in a text (a leak in an anonymous description)."""
+    low = text.lower()
+    return [c for c in classes
+            if re.search(rf"\b{re.escape(display_name(c).split()[-1].lower())}\b", low)]
+
+
 def run(cfg: dict, pool: str, provider_name: str, conditions: list[str], pilot: bool = False,
         batch: bool = False, estimate_only: bool = False) -> None:
     lc = cfg["llm"]
     prov = get_provider(cfg, provider_name)
     classes, plan = episode_plan(cfg, pool)
     if pilot:
-        budget = lc["pilot"]
-        trimmed = []
-        for e, letters, refs, tests in plan:
-            take = tests.head(max(0, budget))
-            budget -= len(take)
-            if len(take):
-                trimmed.append((e, letters, refs, take))
-        plan = trimmed
+        plan = pilot_plan(plan, lc["pilot"])
     n_tests = sum(len(p[3]) for p in plan)
     print(f"{provider_name} on {pool}: {len(plan)} episode(s), {n_tests} test images per condition")
 
@@ -206,6 +218,14 @@ def _run_condition(cfg, prov, pool, cond, e, letters, refs, tests, classes, lc) 
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps({letters[L]: d for L, d in desc.items()}, indent=2,
                                   ensure_ascii=False), encoding="utf-8")
+        # The prompt forbids names; record any that slipped in (kept, not edited away).
+        leaks = {letters[L]: named_photographers(d, classes) for L, d in desc.items()}
+        leaks = {k: v for k, v in leaks.items() if v}
+        out.with_name(out.stem + "__names.json").write_text(
+            json.dumps(leaks, indent=2, ensure_ascii=False), encoding="utf-8")
+        if leaks:
+            print(f"Episode {e}: {len(leaks)} of {len(desc)} descriptions name a pool "
+                  f"photographer despite the instruction (see {out.stem}__names.json).")
         schema = prompts.choice_schema(list(letters))
 
         def one(test):
@@ -252,16 +272,20 @@ def _run_condition(cfg, prov, pool, cond, e, letters, refs, tests, classes, lc) 
 
 
 def memorization(cfg: dict, pool: str, provider_name: str, batch: bool = False,
-                 estimate_only: bool = False, all_test: bool = False) -> None:
+                 estimate_only: bool = False, all_test: bool = False, pilot: bool = False) -> None:
     """Ask whether the model recognises each test photo; saves a flag per image.
     By default only the test images of the LLM episodes (the ones whose LLM accuracy is split
-    into recognised / not recognised); all_test=True asks for every test image of the pool."""
+    into recognised / not recognised); pilot=True only the pilot's test images;
+    all_test=True asks for every test image of the pool."""
     prov = get_provider(cfg, provider_name)
     if all_test:
         t = pool_table(cfg, pool)
         t = t[(t.split == "test") & t.image_id.map(lambda i: proc_path(cfg, i).exists())]
     else:
-        t = pd.concat([p[3] for p in episode_plan(cfg, pool)[1]])
+        plan = episode_plan(cfg, pool)[1]
+        if pilot:
+            plan = pilot_plan(plan, cfg["llm"]["pilot"])
+        t = pd.concat([p[3] for p in plan])
 
     def one(test):
         a, _ = prov.complete(prompts.SYSTEM, prompts.memorization(proc_path(cfg, test.image_id)),
@@ -277,5 +301,15 @@ def memorization(cfg: dict, pool: str, provider_name: str, batch: bool = False,
     out = path(cfg, "reports") / f"memorization__{provider_name}__{pool}.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     df = pd.DataFrame(rows)
+    df["photographer_correct"] = memo_correct(df)
     df.to_csv(out, index=False)
-    print(f"{df.recognized.mean():.1%} of {len(df)} test photos recognised -> {out}")
+    print(f"{df.recognized.mean():.1%} of {len(df)} test photos claimed as recognised, "
+          f"{(df.recognized & df.photographer_correct).mean():.1%} with the right photographer "
+          f"-> {out}")
+
+
+def memo_correct(df: pd.DataFrame) -> pd.Series:
+    """Whether the photographer the model names has the true photographer's surname: a claim
+    of recognition counts only if the attribution is right (models often claim falsely)."""
+    return pd.Series([display_name(lab).split()[-1].lower() in str(who).lower()
+                      for lab, who in zip(df.label, df.photographer.fillna(""))], index=df.index)

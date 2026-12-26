@@ -104,7 +104,9 @@ def describe(refs: dict[str, list]) -> list[dict]:
         "For each photographer, write a style description of 80-150 words that would let "
         "someone recognise a new photograph by them: light and tonality, composition and "
         "framing, distance and relation to the subject, typical subjects, mood. Describe "
-        "what distinguishes each photographer from the others shown.")}]
+        "what distinguishes each photographer from the others shown. Refer to each "
+        "photographer only by their letter: do not name or guess who they are, because the "
+        "descriptions must work from visual style alone.")}]
 
 
 def from_descriptions(descriptions: dict[str, str], test_path) -> list[dict]:

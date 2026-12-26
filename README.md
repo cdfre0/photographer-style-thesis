@@ -27,8 +27,12 @@ uv pip install --python .venv\Scripts\python.exe -e .
 
 Run commands as `.venv\Scripts\python.exe -m pstyle <command>` (or activate the venv and use `pstyle`).
 
-Claude credentials (needed only for step 4): `ant auth login`, or set `ANTHROPIC_API_KEY`.
-API use is billed to a Claude Console organisation, separate from a claude.ai subscription.
+LLM credentials (needed only for step 4). Default provider Gemini (`llm.provider`): create a
+file `.env` in the project folder with one line `GEMINI_API_KEY=<your key>` (the file is
+gitignored; never paste the key anywhere else). Gemini Pro models have no free quota: in Google
+AI Studio click "Set up billing" for the key's project (Paid tier, prepaid credit; a monthly
+spend cap can be set on the Spend page). `pstyle llm-check` tests the key and model for free.
+Claude instead: `ant auth login` (or `ANTHROPIC_API_KEY`) and `--provider claude`.
 
 ## Workflow
 
@@ -64,16 +68,20 @@ pstyle probe  --pool archive --backbone clip_b16 --random-split # leakage contro
 pstyle metric --pool archive --backbone clip_b16      # tier 2, style space + open-set
 pstyle finetune --pool archive                        # tier 3, GPU, ~1 h per pool
 
-# 4. LLM baselines (Claude). Hard limit: llm.budget_usd in config.yaml (50 USD).
-#    Credentials first:  ant auth login   # or set ANTHROPIC_API_KEY
+# 4. LLM baselines (default Gemini 3.1 Pro; --provider claude for Claude).
+#    Hard limit: llm.budget_usd in config.yaml (9 USD = the ~40 zl test run).
+#    Test run in one command: bash scripts/gemini_test_run.sh
+pstyle llm-check                                 # free: key valid, model available
 pstyle llm --pool archive --pilot --estimate     # price only, no API calls
-pstyle llm --pool archive --pilot                # 50 test images: measures real cost
+pstyle llm --pool archive --pilot 5              # first 5 test images: measures real cost
+pstyle llm --pool archive --pilot                # 50 test images (llm.pilot)
 pstyle llm-cost                                  # spend so far vs. budget
 pstyle llm --pool archive --estimate             # price the full run with measured costs
 pstyle llm --pool archive                        # fewshot_k1/3/5 + describe: live is cheaper here
                                                  # (cached reference gallery; batches rarely hit the cache)
 pstyle llm --pool archive --conditions closed_zero open_zero --batch   # zero-shot: batch = 50% price
 pstyle memorization --pool archive --batch     # the LLM episodes' test images; --all-test for all
+                                               # (--batch: Claude only; --pilot [N] as for llm)
 
 # 5. Results
 pstyle report                  # results/reports/summary.md is the main thesis table

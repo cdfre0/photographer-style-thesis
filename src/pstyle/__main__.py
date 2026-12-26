@@ -54,7 +54,8 @@ def main(argv=None) -> None:
     p.add_argument("--conditions", nargs="+", default=None,
                    help="fewshot_k1 fewshot_k3 fewshot_k5 describe closed_zero open_zero "
                         "(default: all few-shot k values + describe)")
-    p.add_argument("--pilot", action="store_true", help="only llm.pilot test images, to measure cost")
+    p.add_argument("--pilot", nargs="?", type=int, const=0, default=None, metavar="N",
+                   help="only the first N test images (default llm.pilot), to measure cost")
     p.add_argument("--batch", action="store_true", help="send uncached calls as Message Batches (50%% price)")
     p.add_argument("--estimate", action="store_true", help="only price the run; no API calls")
 
@@ -66,6 +67,8 @@ def main(argv=None) -> None:
     p.add_argument("--estimate", action="store_true", help="only price the run; no API calls")
     p.add_argument("--all-test", action="store_true",
                    help="every test image of the pool, not only the LLM episodes' test images")
+    p.add_argument("--pilot", nargs="?", type=int, const=0, default=None, metavar="N",
+                   help="only the test images of `llm --pilot N` (default llm.pilot)")
 
     sub.add_parser("llm-cost", help="token usage and cost of all cached LLM calls")
     p = sub.add_parser("llm-check", help="free check that the API key works and the model exists")
@@ -85,6 +88,12 @@ def main(argv=None) -> None:
     cfg = load_config(args.config)
     if getattr(args, "provider", "unset") is None:
         args.provider = cfg["llm"].get("provider", "claude")
+    if getattr(args, "pilot", None) is not None:      # --pilot [N]: N overrides llm.pilot
+        if args.pilot > 0:
+            cfg["llm"]["pilot"] = args.pilot
+        args.pilot = True
+    elif hasattr(args, "pilot"):
+        args.pilot = False
 
     if args.cmd == "loc-download":
         from pstyle.data import photogrammar
@@ -124,7 +133,7 @@ def main(argv=None) -> None:
     elif args.cmd == "memorization":
         from pstyle.llm import run as llm_run
         llm_run.memorization(cfg, args.pool, args.provider, args.batch, args.estimate,
-                             args.all_test)
+                             args.all_test, args.pilot)
     elif args.cmd == "llm-check":
         from pstyle.llm.providers import get_provider
         prov = get_provider(cfg, args.provider)

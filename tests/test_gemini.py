@@ -130,3 +130,49 @@ def test_check_uses_free_metadata_call(cfg):
                                 SimpleNamespace(name=f"models/{model}", display_name="Gemini",
                                                 version="3.1", input_token_limit=1_000_000)))
     assert "models/gemini-3.1-pro-preview" in p.check() and got == ["gemini-3.1-pro-preview"]
+
+
+def test_free_tier_quota_error_explains_billing(cfg, img):
+    from google.genai import errors
+    msg = {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message":
+           "Quota exceeded for metric: generate_content_free_tier_requests, limit: 0"}}
+
+    class Raising:
+        def generate_content(self, **kw):
+            raise errors.ClientError(429, msg)
+
+    p = GeminiProvider(cfg, "gemini-3.1-pro-preview", 768)
+    p._client = SimpleNamespace(models=Raising())
+    with pytest.raises(RuntimeError, match="Set up billing"):
+        p.complete("sys", [{"type": "image", "path": str(img)}], SCHEMA)
+    assert p.spent == 0
+
+
+def test_named_photographers_and_pilot_plan():
+    import pandas as pd
+    from pstyle.llm.run import named_photographers, pilot_plan
+    classes = ["loc:lange, dorothea", "loc:lee, russell", "loc:evans, walker"]
+    text = "Lange's style... a sleek, elegant frame; Evans-like detachment"
+    assert named_photographers(text, classes) == ["loc:lange, dorothea", "loc:evans, walker"]
+    plan = [(0, {}, {}, pd.DataFrame({"x": range(8)})), (1, {}, {}, pd.DataFrame({"x": range(8)}))]
+    got = pilot_plan(plan, 10)
+    assert [len(p[3]) for p in got] == [8, 2]
+    assert pilot_plan(plan, 5)[0][3].x.tolist() == [0, 1, 2, 3, 4] and len(pilot_plan(plan, 5)) == 1
+
+
+def test_memo_correct_needs_the_right_surname():
+    import pandas as pd
+    from pstyle.llm.run import memo_correct
+    m = pd.DataFrame({"label": ["loc:vachon, john", "loc:lange, dorothea", "loc:lee, russell"],
+                      "photographer": ["Walker Evans", "Dorothea Lange", None]})
+    assert memo_correct(m).tolist() == [False, True, False]
+
+
+def test_budget_refuses_when_stored_calls_are_unpriced(cfg):
+    import json
+    from pstyle.config import path
+    d = path(cfg, "llm_cache") / "gemini"
+    d.mkdir(parents=True)
+    (d / "x.json").write_text(json.dumps({"usage": {"model": "some-unpriced-model", "input": 5}}))
+    with pytest.raises(ValueError, match="undercounted"):
+        GeminiProvider(cfg, "gemini-3.1-pro-preview", 768)
