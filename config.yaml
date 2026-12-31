@@ -131,6 +131,7 @@ llm:
       media_resolution: medium    # 560 tokens per image (low 280, high 1120 = API default)
       api_version: v1beta         # preview models are listed only under v1beta (checked 2026-12-26)
       timeout_s: 300              # per request; overloaded models answer 503/504 or hang
+      rpm: 20                     # request starts per minute; Tier 1 allows 25 for 3.1 Pro (429 seen 2026-12-31)
   # Hard limit on total LLM spend in USD, summed over results/llm_cache (all providers).
   # Test run: 9 USD ~ 37 zl at 4.15 PLN/USD (NBP, 2026-12-23), margin for bank FX fees and the
   # last call's overshoot. Raise it only when you decide to spend more.

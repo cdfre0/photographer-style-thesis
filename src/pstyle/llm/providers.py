@@ -432,7 +432,7 @@ class GeminiProvider(Provider):
                 "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "LANGUAGE", "OTHER"}
 
     def __init__(self, cfg, model, max_side, effort="low", media_resolution="medium",
-                 api_version=None, timeout_s=300):
+                 api_version=None, timeout_s=300, rpm=None):
         super().__init__(cfg, model, max_side, effort=effort, media_resolution=media_resolution)
         self.api_version = api_version   # preview models are served on "v1beta" only
         self.timeout_s = timeout_s       # per request: an overloaded model must not hang a run
@@ -440,6 +440,11 @@ class GeminiProvider(Provider):
         self.live_gallery_cached = False
         self._client = None
         self._client_lock = threading.Lock()   # worker threads must share one client
+        # Requests per minute: starts are spaced 60/rpm s apart across all worker threads, so a
+        # run stays under the project's per-minute quota (Tier 1: 25 for Pro preview models).
+        self.min_interval = 60.0 / rpm if rpm else 0.0
+        self._pace_lock = threading.Lock()
+        self._next_start = 0.0
 
     @property
     def client(self):
@@ -522,23 +527,47 @@ class GeminiProvider(Provider):
         return (f"{m.name} ({m.display_name}), version {m.version}, "
                 f"input limit {m.input_token_limit:,} tokens")
 
+    def _pace(self):
+        """Wait for this thread's turn so that request starts are min_interval apart."""
+        if not self.min_interval:
+            return
+        with self._pace_lock:
+            now = time.monotonic()
+            start = max(now, self._next_start)
+            self._next_start = start + self.min_interval
+        if start > now:
+            time.sleep(start - now)
+
+    RATE_RETRIES = 6
+
     def _call(self, system, parts, schema, max_tokens, opts):
         from google.genai import errors
-        try:
-            resp = self.client.models.generate_content(
-                model=self.model, contents=self._contents(parts),
-                config=self._config(system, schema, max_tokens, opts))
-        except errors.ClientError as e:
-            if e.code == 429 and "free_tier" in str(e) and "limit: 0" in str(e):
-                raise RuntimeError(
-                    f"The API key's project is on the Gemini free tier, where {self.model} has "
-                    "no quota. In Google AI Studio click 'Set up billing' for that project "
-                    "(Paid tier, prepaid credit), then run again.") from e
-            if e.code == 402:
-                raise RuntimeError("Gemini prepaid credit is used up (HTTP 402): add credit "
-                                   "in Google AI Studio or stop here.") from e
-            raise
-        return self._parse(resp)
+        contents, config = self._contents(parts), self._config(system, schema, max_tokens, opts)
+        for attempt in range(self.RATE_RETRIES + 1):
+            self._pace()
+            try:
+                resp = self.client.models.generate_content(
+                    model=self.model, contents=contents, config=config)
+                return self._parse(resp)
+            except errors.ClientError as e:
+                rate_limited = e.code == 429 and "free_tier" not in str(e)
+                if not rate_limited or attempt == self.RATE_RETRIES:
+                    self._explain(e)
+                    raise
+                # Per-minute quota hit (the SDK's own retries already gave up): wait a full
+                # quota window. Daily quotas would fail again; they end the run after the retries.
+                time.sleep(60.0)
+
+    def _explain(self, e):
+        """Turn the two billing errors into instructions; other errors pass through."""
+        if e.code == 429 and "free_tier" in str(e) and "limit: 0" in str(e):
+            raise RuntimeError(
+                f"The API key's project is on the Gemini free tier, where {self.model} has "
+                "no quota. In Google AI Studio click 'Set up billing' for that project "
+                "(Paid tier, prepaid credit), then run again.") from e
+        if e.code == 402:
+            raise RuntimeError("Gemini prepaid credit is used up (HTTP 402): add credit "
+                               "in Google AI Studio or stop here.") from e
 
 
 PROVIDERS = {"claude": ClaudeProvider, "openai": OpenAIProvider, "gemini": GeminiProvider}

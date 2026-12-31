@@ -179,6 +179,41 @@ def test_free_tier_quota_error_explains_billing(cfg, img):
     assert p.spent == 0
 
 
+def test_per_minute_rate_limit_waits_and_retries(cfg, img, monkeypatch):
+    """A Tier-1 per-minute 429 (not the free tier) waits a quota window and tries again."""
+    from google.genai import errors
+    import pstyle.llm.providers as prov
+    msg = {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message":
+           "Quota exceeded for metric: generate_requests_per_model, limit: 25 ... on Tier 1"}}
+    calls, slept = [], []
+
+    class FlakyThenOk(FakeModels):
+        def generate_content(self, **kw):
+            calls.append(kw)
+            if len(calls) < 3:
+                raise errors.ClientError(429, msg)
+            return super().generate_content(**kw)
+
+    monkeypatch.setattr(prov.time, "sleep", slept.append)
+    p = GeminiProvider(cfg, "gemini-3.1-pro-preview", 768)
+    p._client = SimpleNamespace(models=FlakyThenOk(response()))
+    ans, _ = p.complete("sys", [{"type": "image", "path": str(img)}], SCHEMA)
+    assert ans == {"choice": "A"} and len(calls) == 3
+    assert slept == [60.0, 60.0]
+
+
+def test_pacing_spaces_request_starts(cfg, monkeypatch):
+    import pstyle.llm.providers as prov
+    clock, slept = [100.0], []
+    monkeypatch.setattr(prov.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(prov.time, "sleep", slept.append)
+    p = GeminiProvider(cfg, "gemini-3.1-pro-preview", 768, rpm=20)
+    for _ in range(3):
+        p._pace()                              # three threads arriving at the same moment
+    assert slept == pytest.approx([3.0, 6.0])  # 60 / 20 = 3 s apart
+    assert GeminiProvider(cfg, "gemini-3.1-pro-preview", 768).min_interval == 0
+
+
 def test_named_photographers_and_pilot_plan():
     import pandas as pd
     from pstyle.llm.run import named_photographers, pilot_plan
