@@ -439,24 +439,34 @@ class GeminiProvider(Provider):
         self.img_tokens = self.IMG_TOKENS.get(media_resolution, 1120) + 10
         self.live_gallery_cached = False
         self._client = None
+        self._client_lock = threading.Lock()   # worker threads must share one client
 
     @property
     def client(self):
-        """Created on the first live call, so pricing a run (--estimate) needs no key."""
+        """Created on the first live call, so pricing a run (--estimate) needs no key.
+
+        Locked: parallel workers that reach this together must get the same client. Without
+        the lock each built its own, and a replaced client was garbage-collected and closed
+        while its request was still running ("the client has been closed")."""
         if self._client is None:
-            import os
-            from google import genai
-            from google.genai import types
-            from pstyle.config import load_env_file
-            load_env_file(self.cfg)
-            key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-            if not key:
-                raise RuntimeError("No Gemini API key: put GEMINI_API_KEY=... in the project's "
-                                   ".env file (gitignored) or set it in the environment.")
-            self._client = genai.Client(api_key=key, http_options=types.HttpOptions(
-                api_version=self.api_version, timeout=int(self.timeout_s * 1000),
-                retry_options=types.HttpRetryOptions(attempts=5, max_delay=60.0)))
+            with self._client_lock:
+                if self._client is None:
+                    self._client = self._make_client()
         return self._client
+
+    def _make_client(self):
+        import os
+        from google import genai
+        from google.genai import types
+        from pstyle.config import load_env_file
+        load_env_file(self.cfg)
+        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        if not key:
+            raise RuntimeError("No Gemini API key: put GEMINI_API_KEY=... in the project's "
+                               ".env file (gitignored) or set it in the environment.")
+        return genai.Client(api_key=key, http_options=types.HttpOptions(
+            api_version=self.api_version, timeout=int(self.timeout_s * 1000),
+            retry_options=types.HttpRetryOptions(attempts=5, max_delay=60.0)))
 
     def _config(self, system, schema, max_tokens, opts):
         from google.genai import types

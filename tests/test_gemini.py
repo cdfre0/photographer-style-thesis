@@ -123,6 +123,37 @@ def test_missing_key_message(cfg, monkeypatch):
         p.client
 
 
+def test_parallel_first_use_shares_one_client(cfg, monkeypatch):
+    """Workers reaching the lazy client together must not each build one (a replaced client
+    is closed while its request runs: 'Cannot send a request, as the client has been closed')."""
+    import threading
+    import time
+    from google import genai
+    made = []
+
+    class SlowClient:
+        def __init__(self, **kw):
+            time.sleep(0.05)                                   # widen the race window
+            made.append(self)
+
+    monkeypatch.setattr(genai, "Client", SlowClient)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    p = GeminiProvider(cfg, "gemini-3.1-pro-preview", 768)
+    start, got = threading.Barrier(8), []
+
+    def use():
+        start.wait()
+        got.append(p.client)
+
+    threads = [threading.Thread(target=use) for _ in range(8)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert len(made) == 1
+    assert all(c is made[0] for c in got)
+
+
 def test_check_uses_free_metadata_call(cfg):
     p = GeminiProvider(cfg, "gemini-3.1-pro-preview", 768)
     got = []
